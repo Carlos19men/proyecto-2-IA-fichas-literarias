@@ -6,13 +6,16 @@ import { useRouter } from "next/navigation";
 import { ProfileMenu } from "@/components/ProfileMenu";
 
 interface SidebarProps {
+  conversations: Conversation[];
   activeConvId: string | null;
   onSelectConv: (id: string) => void;
   onNewConv: () => void;
+  onDeleteConv: (id: string) => void;
 }
 
 export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const router = useRouter();
 
   const [conversations, setConversations] = useState(() =>
