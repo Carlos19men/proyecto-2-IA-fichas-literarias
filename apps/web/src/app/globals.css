@@ -1,4 +1,32 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================================
+   @theme inline: Mapea variables CSS de shadcn/ui a utilidades
+   Tailwind. NO entra en conflicto con los tokens PRO-25 del
+   @theme de abajo porque usan nombres distintos.
+   ============================================================ */
+@theme inline {
+  --color-background:            hsl(var(--background));
+  --color-foreground:            hsl(var(--foreground));
+  --color-card:                  hsl(var(--card));
+  --color-card-foreground:       hsl(var(--card-foreground));
+  --color-popover:               hsl(var(--popover));
+  --color-popover-foreground:    hsl(var(--popover-foreground));
+  --color-primary:               hsl(var(--primary));
+  --color-primary-foreground:    hsl(var(--primary-foreground));
+  --color-secondary:             hsl(var(--secondary));
+  --color-secondary-foreground:  hsl(var(--secondary-foreground));
+  --color-muted:                 hsl(var(--muted));
+  --color-muted-foreground:      hsl(var(--muted-foreground));
+  --color-destructive:           hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-input:                 hsl(var(--input));
+  --color-ring:                  hsl(var(--ring));
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+}
 
 /* ============================================================
    LETRASCOPIO — SISTEMA DE DISEÑO
@@ -11,22 +39,22 @@
   --font-playfair: var(--font-playfair);
   --font-inter: var(--font-inter);
 
-  /* --- Colores base (se sobreescriben con .dark) --- */
-  --color-bg-primary: #FAF8F5;
-  --color-bg-secondary: #F0ECE6;
-  --color-bg-card: #FFFFFF;
-  --color-accent: #1A3A5C;
-  --color-accent-light: #2E6DA4;
-  --color-accent-muted: #E8F0F8;
+  /* --- Colores base modo claro (Paleta PRO-25) --- */
+  --color-bg-primary: #f1f5f8;
+  --color-bg-secondary: #ddeaf5;
+  --color-bg-card: #e8f0f7;
+  --color-accent: #2e5e85;
+  --color-accent-light: #4f8ec4;
+  --color-accent-muted: #cde0f0;
   --color-text-primary: #1C1C1E;
-  --color-text-muted: #6B6B6B;
-  --color-border: #DDD8D0;
-  --color-border-strong: #C5BEB4;
+  --color-text-muted: #5a6e80;
+  --color-border: #b8d0e8;
+  --color-border-strong: #82b4e3;
 
   /* --- Sombras --- */
-  --shadow-card: 0 2px 16px 0 rgba(26, 58, 92, 0.08);
-  --shadow-card-hover: 0 8px 32px 0 rgba(26, 58, 92, 0.15);
-  --shadow-input: 0 0 0 3px rgba(26, 58, 92, 0.15);
+  --shadow-card: 0 2px 16px 0 rgba(46, 94, 133, 0.08);
+  --shadow-card-hover: 0 8px 32px 0 rgba(46, 94, 133, 0.15);
+  --shadow-input: 0 0 0 3px rgba(46, 94, 133, 0.15);
 
   /* --- Radio --- */
   --radius-card: 16px;
@@ -59,9 +87,54 @@
    ============================================================ */
 :root {
   color-scheme: light;
+
+  /* --- Compatibilidad con componentes shadcn/ui --- */
+  /* Mapeados a la nueva paleta azul */
+  --background: 206 33% 96%; /* #f1f5f8 */
+  --foreground: 240 3% 11%;
+  --card: 0 0% 100%;
+  --card-foreground: 240 3% 11%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 240 3% 11%;
+  --primary: 207 49% 35%; /* #2e5e85 */
+  --primary-foreground: 0 0% 100%;
+  --secondary: 210 50% 86%; /* Lighter version for hover */
+  --secondary-foreground: 207 49% 15%;
+  --muted: 210 50% 86%;
+  --muted-foreground: 207 49% 35%;
+  --accent: 210 50% 86%;
+  --accent-foreground: 207 49% 15%;
+  --destructive: 0 84% 60%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 210 50% 76%; /* #a3c2e0 */
+  --input: 210 50% 76%; /* #a3c2e0 */
+  --ring: 207 49% 35%; /* #2e5e85 */
+  --radius: 0.75rem;
 }
 .dark {
   color-scheme: dark;
+
+  /* --- Compatibilidad shadcn dark mode --- */
+  /* Mapeados a la paleta LetraScopio "Biblioteca Nocturna" */
+  --background: 224 9% 10%;
+  --foreground: 36 14% 91%;
+  --card: 226 11% 16%;
+  --card-foreground: 36 14% 91%;
+  --popover: 226 11% 16%;
+  --popover-foreground: 36 14% 91%;
+  --primary: 208 75% 60%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 222 12% 14%;
+  --secondary-foreground: 36 14% 91%;
+  --muted: 222 12% 14%;
+  --muted-foreground: 0 0% 61%;
+  --accent: 222 12% 14%;
+  --accent-foreground: 36 14% 91%;
+  --destructive: 0 63% 31%;
+  --destructive-foreground: 36 14% 91%;
+  --border: 220 9% 20%;
+  --input: 220 9% 20%;
+  --ring: 208 75% 60%;
 }
 
 /* ============================================================

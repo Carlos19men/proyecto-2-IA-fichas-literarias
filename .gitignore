@@ -16,7 +16,13 @@ __pycache__/
 .vscode/
 .idea/
 .DS_Store
+node_modules
+.next/
+**/node_modules/
+**/.next/
+**/.env*
+apps/admin/.next
+apps/admin/.next/
 
 Diccionario/
 data/
-node_modules
