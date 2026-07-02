@@ -18,7 +18,7 @@ from typing import List, Optional
 from langchain_ollama import OllamaEmbeddings
 
 from src.config import Config
-from src.ingestion.schemas import FichaLiterariaSchema, CriticaSchema, Multimedia
+from src.ingestion.schemas import FichaLiterariaSchema, ChunkSchema, CriticaSchema, Multimedia
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +167,10 @@ def poblar_embeddings(ficha: FichaLiterariaSchema) -> FichaLiterariaSchema:
     for mito in ficha.mitos_leyendas:
         for media in mito.multimedia:
             media.embedding = generar_embedding(media.enlace)
+
+    # 9. Embeddings de chunks
+    for chunk in ficha.chunks:
+        chunk.embedding = generar_embedding(chunk.texto)
 
     print("✅ Embeddings generados correctamente con LangChain.")
     return ficha

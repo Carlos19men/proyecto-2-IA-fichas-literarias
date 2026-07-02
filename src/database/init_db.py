@@ -144,7 +144,19 @@ def _crear_indices_vectoriales(session):
             }
         """)
 
-        print("[OK] Índices vectoriales creados con éxito (Critica, Autor, Multimedia, Obra — 768 dims, cosine).")
+        # 5. Índice para Chunks
+        session.run("""
+            CREATE VECTOR INDEX index_chunks_vector IF NOT EXISTS
+            FOR (c:Chunk) ON (c.embedding)
+            OPTIONS {
+              indexConfig: {
+                `vector.dimensions`: 768,
+                `vector.similarity_function`: "cosine"
+              }
+            }
+        """)
+
+        print("[OK] Índices vectoriales creados con éxito (Critica, Autor, Multimedia, Obra, Chunk — 768 dims, cosine).")
     except Exception as e:
         print(f"[WARN] No se pudieron crear índices vectoriales (ver versión Neo4j / configuración): {e}")
 
