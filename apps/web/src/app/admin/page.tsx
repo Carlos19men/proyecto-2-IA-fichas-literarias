@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/card";
 import { DashboardHeader } from "@/components/admin/dashboard-header";
 import { FichasTable } from "@/components/admin/fichas-table";
-import { FichaForm } from "@/components/admin/ficha-form";
+import { FichaDropzone } from "@/components/admin/ficha-dropzone";
 import { UsersTable } from "@/components/admin/users-table";
 import { StatsCards } from "@/components/admin/stats-cards";
 import { Sidebar } from "@/components/admin/sidebar";
@@ -259,7 +259,7 @@ export default function AdminPanel() {
                       </CardDescription>
                     </CardHeader>
                     <CardContent>
-                      <FichaForm />
+                      <FichaDropzone />
                     </CardContent>
                   </Card>
                 )}

@@ -119,7 +119,7 @@ def _upsert_autor(session: Session, autor: AutorSchema) -> str:
         """
         MERGE (a:Autor {nombres: $nombres, apellidos: $apellidos})
         ON CREATE SET a += $props, a.fichaId = $fichaId, a.timestamp = datetime()
-        ON MATCH  SET a += $props, a.timestamp = datetime()
+        ON MATCH  SET a += $props, a.fichaId = $fichaId, a.timestamp = datetime()
         """,
         nombres=autor.nombres,
         apellidos=autor.apellidos,
@@ -506,9 +506,10 @@ def _upsert_chunk(session: Session, chunk: ChunkSchema, autor_id: str) -> str:
 # Función principal pública
 # ---------------------------------------------------------------------------
 
-def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> None:
+def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
     """
     Persiste una FichaLiterariaSchema completa en Neo4j.
+    Retorna el fichaId del autor insertado/actualizado.
     """
     autor = ficha.autor
 
@@ -563,3 +564,4 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> None:
             _upsert_multimedia(session, media, "MitoLeyenda", {"titulo": mito.titulo})
 
     print(f"   ✅ Ficha guardada: {autor.nombres} {autor.apellidos} | Obras: {len(autor.obras)} | Críticas: {len(autor.criticas)} | Chunks: {len(ficha.chunks)}")
+    return autor_id

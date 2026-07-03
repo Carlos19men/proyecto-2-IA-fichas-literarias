@@ -683,7 +683,7 @@ def _enriquecer_revistas_desde_texto(ficha: FichaLiterariaSchema, texto: str) ->
     return ficha
 
 
-def extraer_json_de_ficha(texto_ficha: str) -> FichaLiterariaSchema:
+def extraer_json_de_ficha(texto_ficha: str, modelo: str | None = None) -> FichaLiterariaSchema:
     """
     Envía el texto crudo a Ollama y fuerza una respuesta estructurada en JSON.
 
@@ -694,6 +694,10 @@ def extraer_json_de_ficha(texto_ficha: str) -> FichaLiterariaSchema:
 
     El sistema-prompt incluye el mapeo semántico completo (field_mapping.py) para
     que el LLM traduzca correctamente los campos del Word al schema de Pydantic.
+
+    Args:
+        modelo: nombre del modelo Ollama a usar (ej. "llama3", "qwen2.5:3b").
+            Si es None, usa Config.OLLAMA_MODEL.
     """
 
     # Fichas de mitos/leyendas: parser determinístico primero (evita LLM y sección Crítica)
@@ -764,7 +768,7 @@ INSTRUCCIONES ESPECIALES para campos críticos:
     # 3. Configurar el modelo (Temperatura 0 para evitar alucinaciones)
     llm = ChatOllama(
         base_url=Config.OLLAMA_BASE_URL,
-        model=Config.OLLAMA_MODEL,
+        model=modelo or Config.OLLAMA_MODEL,
         temperature=0
     )
 

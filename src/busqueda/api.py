@@ -7,12 +7,20 @@ con datos del grafo literario en Neo4j.
 """
 
 import logging
-from fastapi import FastAPI
+import sys
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from typing import List, Optional
 
 from src.busqueda.buscador import GraphRAGSearcher
+
+# El pipeline de ingesta usa emojis en sus prints (ej. poblar_embeddings, insertar_ficha).
+# En Windows la consola por defecto usa cp1252 y no puede codificarlos, lo que rompe
+# /api/guardar-ficha con un UnicodeEncodeError. Forzamos UTF-8 en stdout/stderr.
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 logger = logging.getLogger(__name__)
 
@@ -147,45 +155,31 @@ def debug_search(q: str = "Ramon Isidro"):
 class GenerarFichaRequest(BaseModel):
     texto: str
     modelo: str = "llama3"
+    nombre_autor: Optional[str] = None
 
 
-def extraer_ficha_desde_texto(texto: str, modelo: str = "llama3") -> dict:
-    """Extrae la ficha literaria estructurada desde texto plano vía Ollama."""
-    from langchain_ollama import ChatOllama
-    from langchain_core.prompts import ChatPromptTemplate
-    from src.ingestion.schemas import FichaLiterariaSchema
+def extraer_ficha_desde_texto(texto: str, modelo: str = "llama3", nombre_autor: Optional[str] = None) -> dict:
+    """
+    Extrae la ficha literaria estructurada desde texto plano.
+
+    Usa el pipeline de extracción de la rama Fichas_JSON (parsers determinísticos
+    por tipo de ficha + LLM con mapeo semántico completo — ver comparativa PRO-28),
+    y aplica `markdown_parser.complementar_desde_markdown` como post-proceso para
+    fichas con encabezados Markdown simples (## Identidad, ## Obras, ## Críticas).
+    """
+    from src.ingestion.extractor import extraer_json_de_ficha
     from src.ingestion.markdown_parser import complementar_desde_markdown
-    from src.config import Config
 
-    llm = ChatOllama(
-        base_url=Config.OLLAMA_BASE_URL,
-        model=modelo,
-        temperature=0,
-    )
-    llm_estructurado = llm.with_structured_output(FichaLiterariaSchema)
+    ficha = extraer_json_de_ficha(texto, modelo=modelo)
+    ficha = complementar_desde_markdown(ficha, texto)
 
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", """Eres un experto analista literario e historiador cultural.
-Tu tarea es extraer información del texto y estructurarla exactamente como se te pide.
+    if nombre_autor and (not ficha.autor.nombres or ficha.autor.nombres.lower() in ("desconocido", "")):
+        partes = nombre_autor.strip().split(maxsplit=1)
+        ficha.autor.nombres = partes[0]
+        ficha.autor.apellidos = partes[1] if len(partes) > 1 else ""
+        ficha.autor.nombre_completo = nombre_autor.strip()
 
-REGLAS:
-- Nombres y apellidos: Separa en campos nombres y apellidos
-- Lugares: Desglosar en ciudad, municipio, estado, pais
-- Fechas: Formato YYYY o YYYY-MM-DD; usar None si no aparece
-- Listas vacías: Si no hay datos, devolver []
-- No inventar datos que no estén en el texto
-
-CLASIFICACIÓN:
-- Libros, poemarios, novelas → van en autor.obras
-- Reseñas, artículos críticos → van en autor.criticas
-- Mitos y leyendas folclóricas → van en mitos_leyendas"""),
-        ("human", "Extrae la información de esta ficha literaria:\n\n{texto}")
-    ])
-
-    cadena = prompt | llm_estructurado
-    resultado = cadena.invoke({"texto": texto})
-    resultado = complementar_desde_markdown(resultado, texto)
-    return resultado.model_dump(exclude_none=True)
+    return ficha.model_dump(exclude_none=True)
 
 
 @app.post("/api/generar-ficha")
@@ -193,9 +187,49 @@ def generar_ficha(request: GenerarFichaRequest):
     """
     Recibe texto plano extraído de un archivo y devuelve
     la ficha literaria estructurada (JSON) generada por Ollama.
-    Soporta selección de modelo (llama3, llama3:8b, etc).
+    Soporta selección de modelo (llama3, llama3:8b, etc) y un nombre de
+    autor opcional para fichas donde el LLM no logre identificarlo.
     """
-    return extraer_ficha_desde_texto(request.texto, request.modelo)
+    return extraer_ficha_desde_texto(request.texto, request.modelo, request.nombre_autor)
+
+
+class GuardarFichaRequest(BaseModel):
+    ficha: dict
+
+
+@app.post("/api/guardar-ficha")
+def guardar_ficha(request: GuardarFichaRequest):
+    """
+    Recibe el JSON de una ficha (tal como lo devuelve /api/generar-ficha),
+    genera sus embeddings y la persiste en Neo4j usando el pipeline de inserción
+    de la rama Fichas_JSON.
+    """
+    from src.ingestion.schemas import FichaLiterariaSchema
+    from src.ingestion.embeddings import poblar_embeddings
+    from src.database.insertor import insertar_ficha
+    from src.database.connection import db
+
+    try:
+        ficha_obj = FichaLiterariaSchema(**request.ficha)
+    except ValidationError as e:
+        raise HTTPException(status_code=422, detail=f"JSON de ficha inválido: {e}")
+
+    if not db.test_connection():
+        raise HTTPException(
+            status_code=503,
+            detail="No hay conexión con Neo4j. Verifica que Docker esté corriendo.",
+        )
+
+    ficha_obj = poblar_embeddings(ficha_obj)
+
+    with db.driver.session() as session:
+        ficha_id = insertar_ficha(ficha_obj, session)
+
+    return {
+        "status": "ok",
+        "fichaId": ficha_id,
+        "autor": f"{ficha_obj.autor.nombres} {ficha_obj.autor.apellidos}".strip(),
+    }
 
 
 @app.post("/api/chat", response_model=ChatResponse)
