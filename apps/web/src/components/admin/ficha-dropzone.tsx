@@ -22,6 +22,7 @@ import {
   Save,
   RotateCcw,
   FolderOpen,
+  CheckCircle2,
 } from "lucide-react";
 
 const MODELOS = [
@@ -40,6 +41,13 @@ interface FileEntry {
   error?: string;
 }
 
+interface ResultadoFicha {
+  fileName: string;
+  ficha: Record<string, unknown>;
+  guardando: boolean;
+  guardado: boolean;
+}
+
 export function FichaDropzone() {
   const { toast } = useToast();
 
@@ -48,8 +56,7 @@ export function FichaDropzone() {
   const [modelo, setModelo] = useState(MODELOS[0].id);
   const [dragOver, setDragOver] = useState(false);
   const [generando, setGenerando] = useState(false);
-  const [guardando, setGuardando] = useState(false);
-  const [resultado, setResultado] = useState<Record<string, unknown> | null>(null);
+  const [resultados, setResultados] = useState<ResultadoFicha[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const processFiles = useCallback((newFiles: File[]) => {
@@ -73,7 +80,9 @@ export function FichaDropzone() {
       } catch (err) {
         setFiles((prev) =>
           prev.map((entry) =>
-            entry.file === f ? { ...entry, status: "error" as const, error: String(err) } : entry
+            entry.file === f
+              ? { ...entry, status: "error" as const, error: err instanceof Error ? err.message : String(err) }
+              : entry
           )
         );
       }
@@ -100,60 +109,67 @@ export function FichaDropzone() {
     setFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const readyCount = files.filter((f) => f.status === "ready").length;
+  const readyFiles = files.filter((f) => f.status === "ready" && f.text);
+  const readyCount = readyFiles.length;
+  const variosArchivos = readyCount > 1;
 
   const handleGenerar = async () => {
-    const readyFiles = files.filter((f) => f.status === "ready" && f.text);
-    if (readyFiles.length === 0) return;
-
-    const textoCompleto = readyFiles.map((f) => f.text).join("\n\n---\n\n");
+    if (readyCount === 0) return;
 
     setGenerando(true);
-    setResultado(null);
+    setResultados([]);
 
-    try {
-      const res = await fetch(`${API_URL}/api/generar-ficha`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          texto: textoCompleto,
-          modelo,
-          nombre_autor: nombreAutor.trim() || undefined,
-        }),
-      });
+    // Cada archivo se procesa por separado -> una ficha por archivo (evita mezclar autores).
+    // nombre_autor solo aplica cuando hay un único archivo.
+    const nuevos: ResultadoFicha[] = [];
+    for (const entry of readyFiles) {
+      try {
+        const res = await fetch(`${API_URL}/api/generar-ficha`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            texto: entry.text,
+            modelo,
+            nombre_autor: !variosArchivos && nombreAutor.trim() ? nombreAutor.trim() : undefined,
+          }),
+        });
 
-      if (!res.ok) {
-        const err = await res.text();
+        if (!res.ok) {
+          const err = await res.text();
+          toast({
+            variant: "destructive",
+            title: `Error al generar ficha de ${entry.file.name}`,
+            description: `HTTP ${res.status}: ${err.slice(0, 200)}`,
+          });
+          continue;
+        }
+
+        const ficha = await res.json();
+        nuevos.push({ fileName: entry.file.name, ficha, guardando: false, guardado: false });
+      } catch (err) {
         toast({
           variant: "destructive",
-          title: "Error al generar la ficha",
-          description: `HTTP ${res.status}: ${err.slice(0, 200)}`,
+          title: `No se pudo conectar con el backend (${entry.file.name})`,
+          description: String(err),
         });
-        return;
       }
-
-      const data = await res.json();
-      setResultado(data);
-    } catch (err) {
-      toast({
-        variant: "destructive",
-        title: "No se pudo conectar con el backend",
-        description: String(err),
-      });
-    } finally {
-      setGenerando(false);
     }
+
+    setResultados(nuevos);
+    setGenerando(false);
   };
 
-  const handleGuardar = async () => {
+  const handleGuardar = async (index: number) => {
+    const resultado = resultados[index];
     if (!resultado) return;
-    setGuardando(true);
+
+    setResultados((prev) => prev.map((r, i) => (i === index ? { ...r, guardando: true } : r)));
 
     try {
       const res = await fetch(`${API_URL}/api/guardar-ficha`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ficha: resultado }),
+        body: JSON.stringify({ ficha: resultado.ficha }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -161,9 +177,10 @@ export function FichaDropzone() {
       if (!res.ok) {
         toast({
           variant: "destructive",
-          title: "Error al guardar la ficha",
+          title: `Error al guardar ${resultado.fileName}`,
           description: data?.detail ? String(data.detail) : `HTTP ${res.status}`,
         });
+        setResultados((prev) => prev.map((r, i) => (i === index ? { ...r, guardando: false } : r)));
         return;
       }
 
@@ -171,19 +188,21 @@ export function FichaDropzone() {
         title: "Ficha guardada exitosamente",
         description: `${data.autor || "La ficha"} fue persistida en el grafo (fichaId: ${data.fichaId}).`,
       });
+      setResultados((prev) =>
+        prev.map((r, i) => (i === index ? { ...r, guardando: false, guardado: true } : r))
+      );
     } catch (err) {
       toast({
         variant: "destructive",
         title: "No se pudo conectar con el backend",
         description: String(err),
       });
-    } finally {
-      setGuardando(false);
+      setResultados((prev) => prev.map((r, i) => (i === index ? { ...r, guardando: false } : r)));
     }
   };
 
   const handleVolverAGenerar = () => {
-    setResultado(null);
+    setResultados([]);
   };
 
   return (
@@ -196,14 +215,14 @@ export function FichaDropzone() {
           value={nombreAutor}
           onChange={(e) => setNombreAutor(e.target.value)}
           placeholder="Ej: Ramón Isidro Montes"
-          disabled={!!resultado}
+          disabled={resultados.length > 0}
         />
         <p className="text-sm text-muted-foreground">
-          Se usa como respaldo si la IA no logra identificar el nombre del autor en el texto.
+          Se usa como respaldo si la IA no logra identificar el nombre del autor. Solo aplica cuando cargas un único archivo.
         </p>
       </div>
 
-      {!resultado && (
+      {resultados.length === 0 && (
         <>
           {/* Selector de modelo */}
           <div className="space-y-2 max-w-xs">
@@ -256,6 +275,9 @@ export function FichaDropzone() {
             <p className="text-muted-foreground text-sm mt-2">
               Formatos: {getSupportedExtensions().join(", ")}
             </p>
+            <p className="text-muted-foreground text-xs mt-1">
+              Cada archivo se procesa por separado (una ficha por archivo).
+            </p>
           </div>
 
           {/* Lista de archivos */}
@@ -273,27 +295,29 @@ export function FichaDropzone() {
                 </button>
               </div>
               {files.map((entry, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center justify-between py-2 px-3 rounded-md bg-muted/50"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {entry.status === "converting" && (
-                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
-                    )}
-                    {entry.status === "ready" && <FileText className="h-4 w-4 shrink-0 text-green-600" />}
-                    {entry.status === "error" && <X className="h-4 w-4 shrink-0 text-destructive" />}
-                    <span className="text-sm text-foreground truncate max-w-[240px]">{entry.file.name}</span>
-                    <span className="text-xs text-muted-foreground shrink-0">
-                      ({(entry.file.size / 1024).toFixed(1)} KB)
-                    </span>
+                <div key={idx} className="py-2 px-3 rounded-md bg-muted/50">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {entry.status === "converting" && (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
+                      )}
+                      {entry.status === "ready" && <FileText className="h-4 w-4 shrink-0 text-green-600" />}
+                      {entry.status === "error" && <X className="h-4 w-4 shrink-0 text-destructive" />}
+                      <span className="text-sm text-foreground truncate max-w-[240px]">{entry.file.name}</span>
+                      <span className="text-xs text-muted-foreground shrink-0">
+                        ({(entry.file.size / 1024).toFixed(1)} KB)
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => removeFile(idx)}
+                      className="text-muted-foreground hover:text-destructive shrink-0"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
                   </div>
-                  <button
-                    onClick={() => removeFile(idx)}
-                    className="text-muted-foreground hover:text-destructive shrink-0"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+                  {entry.status === "error" && entry.error && (
+                    <p className="text-xs text-destructive mt-1 pl-6">{entry.error}</p>
+                  )}
                 </div>
               ))}
             </div>
@@ -308,52 +332,70 @@ export function FichaDropzone() {
             {generando ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Generando ficha...
+                Generando {readyCount} ficha{readyCount !== 1 ? "s" : ""}...
               </>
             ) : (
-              `Generar Ficha (${readyCount} archivo${readyCount !== 1 ? "s" : ""})`
+              `Generar ${readyCount} ficha${readyCount !== 1 ? "s" : ""}`
             )}
           </Button>
         </>
       )}
 
-      {/* Resultado JSON */}
-      {resultado && (
-        <div className="space-y-4">
-          <div className="rounded-lg border border-border p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-foreground">Resultado JSON</h3>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigator.clipboard.writeText(JSON.stringify(resultado, null, 2))}
-              >
-                <Copy className="h-3.5 w-3.5 mr-1" />
-                Copiar
-              </Button>
+      {/* Resultados: una ficha por archivo */}
+      {resultados.length > 0 && (
+        <div className="space-y-6">
+          {resultados.map((resultado, index) => (
+            <div key={index} className="rounded-lg border border-border p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <h3 className="text-sm font-semibold text-foreground truncate">{resultado.fileName}</h3>
+                  {resultado.guardado && (
+                    <span className="flex items-center gap-1 text-xs text-green-600 shrink-0">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Guardada
+                    </span>
+                  )}
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => navigator.clipboard.writeText(JSON.stringify(resultado.ficha, null, 2))}
+                >
+                  <Copy className="h-3.5 w-3.5 mr-1" />
+                  Copiar
+                </Button>
+              </div>
+              <pre className="bg-muted rounded-md p-4 overflow-x-auto text-xs leading-relaxed text-foreground max-h-[400px] overflow-y-auto">
+                <code>{JSON.stringify(resultado.ficha, null, 2)}</code>
+              </pre>
+              <div className="flex justify-end">
+                <Button onClick={() => handleGuardar(index)} disabled={resultado.guardando || resultado.guardado}>
+                  {resultado.guardando ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Guardando...
+                    </>
+                  ) : resultado.guardado ? (
+                    <>
+                      <CheckCircle2 className="mr-2 h-4 w-4" />
+                      Guardada
+                    </>
+                  ) : (
+                    <>
+                      <Save className="mr-2 h-4 w-4" />
+                      Guardar ficha
+                    </>
+                  )}
+                </Button>
+              </div>
             </div>
-            <pre className="bg-muted rounded-md p-4 overflow-x-auto text-xs leading-relaxed text-foreground max-h-[500px] overflow-y-auto">
-              <code>{JSON.stringify(resultado, null, 2)}</code>
-            </pre>
-          </div>
+          ))}
 
-          <div className="flex justify-end gap-3">
-            <Button variant="outline" onClick={handleVolverAGenerar} disabled={guardando}>
+          <div className="flex justify-end">
+            <Button variant="outline" onClick={handleVolverAGenerar}>
               <RotateCcw className="mr-2 h-4 w-4" />
               Volver a generar
-            </Button>
-            <Button onClick={handleGuardar} disabled={guardando}>
-              {guardando ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Guardando...
-                </>
-              ) : (
-                <>
-                  <Save className="mr-2 h-4 w-4" />
-                  Guardar ficha
-                </>
-              )}
             </Button>
           </div>
         </div>

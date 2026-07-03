@@ -8,7 +8,7 @@ con datos del grafo literario en Neo4j.
 
 import logging
 import sys
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 from typing import List, Optional
@@ -180,6 +180,80 @@ def extraer_ficha_desde_texto(texto: str, modelo: str = "llama3", nombre_autor: 
         ficha.autor.nombre_completo = nombre_autor.strip()
 
     return ficha.model_dump(exclude_none=True)
+
+
+def extraer_texto_de_documento(nombre: str, contenido: bytes) -> str:
+    """
+    Extrae texto plano de un documento Word.
+
+    - .docx: usa mammoth.extract_raw_text (no requiere pandoc).
+    - .doc (binario legado): intenta pypandoc; suele requerir LibreOffice/antiword,
+      por lo que puede no estar disponible en todos los entornos.
+    """
+    import io
+    import os
+
+    ext = os.path.splitext(nombre)[1].lower()
+
+    if ext == ".docx":
+        try:
+            import mammoth
+        except ImportError:
+            raise HTTPException(status_code=500, detail="Falta la dependencia 'mammoth' para leer .docx")
+        try:
+            resultado = mammoth.extract_raw_text(io.BytesIO(contenido))
+            texto = (resultado.value or "").strip()
+            if not texto:
+                raise HTTPException(status_code=422, detail="El .docx no contiene texto extraíble.")
+            return texto
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"No se pudo leer el .docx: {e}")
+
+    if ext == ".doc":
+        import tempfile
+        try:
+            import pypandoc
+        except ImportError:
+            raise HTTPException(
+                status_code=415,
+                detail="Los .doc (formato binario antiguo) no se pueden convertir en este entorno. "
+                       "Convierte el archivo a .docx e inténtalo de nuevo.",
+            )
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".doc", delete=False) as tmp:
+                tmp.write(contenido)
+                tmp_path = tmp.name
+            texto = pypandoc.convert_file(tmp_path, "plain").strip()
+            if not texto:
+                raise HTTPException(status_code=422, detail="El .doc no contiene texto extraíble.")
+            return texto
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(
+                status_code=415,
+                detail="No se pudo convertir el .doc (formato binario antiguo). "
+                       "Convierte el archivo a .docx e inténtalo de nuevo.",
+            )
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+    raise HTTPException(status_code=415, detail=f"Formato de documento no soportado: {ext}")
+
+
+@app.post("/api/extraer-texto-doc")
+async def extraer_texto_doc(archivo: UploadFile = File(...)):
+    """
+    Recibe un documento Word (.docx/.doc) y devuelve su texto plano.
+    El frontend usa este endpoint para convertir Word antes de generar la ficha.
+    """
+    contenido = await archivo.read()
+    texto = extraer_texto_de_documento(archivo.filename or "documento.docx", contenido)
+    return {"texto": texto, "nombre": archivo.filename}
 
 
 @app.post("/api/generar-ficha")

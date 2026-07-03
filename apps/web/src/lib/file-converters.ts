@@ -1,13 +1,17 @@
 /**
  * Funciones para convertir archivos a texto plano en el cliente.
- * Soporta: .txt, .md (directo), .pdf (extracción básica)
+ * Soporta: .txt, .md (directo), .pdf (extracción básica), .docx/.doc (vía backend)
  * Stubs para multimedia: .jpg, .png, .mp3, .mp4
  */
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export type SupportedExtension =
   | ".txt"
   | ".md"
   | ".pdf"
+  | ".docx"
+  | ".doc"
   | ".jpg"
   | ".png"
   | ".mp3"
@@ -17,6 +21,8 @@ const SUPPORTED_EXTENSIONS: SupportedExtension[] = [
   ".txt",
   ".md",
   ".pdf",
+  ".docx",
+  ".doc",
   ".jpg",
   ".png",
   ".mp3",
@@ -47,6 +53,10 @@ export async function fileToText(file: File): Promise<string> {
     case ".pdf":
       return extractPdfText(file);
 
+    case ".docx":
+    case ".doc":
+      return extractWordText(file);
+
     case ".jpg":
     case ".png":
       return `[Imagen: ${file.name} — ${(file.size / 1024).toFixed(1)} KB. Extracción OCR pendiente para PRO-22]`;
@@ -60,6 +70,30 @@ export async function fileToText(file: File): Promise<string> {
     default:
       throw new Error(`Formato no soportado: ${ext}`);
   }
+}
+
+async function extractWordText(file: File): Promise<string> {
+  const formData = new FormData();
+  formData.append("archivo", file);
+
+  const res = await fetch(`${API_URL}/api/extraer-texto-doc`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!res.ok) {
+    let detalle = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data?.detail) detalle = String(data.detail);
+    } catch {
+      // respuesta sin JSON
+    }
+    throw new Error(detalle);
+  }
+
+  const data = await res.json();
+  return data.texto ?? "";
 }
 
 async function extractPdfText(file: File): Promise<string> {

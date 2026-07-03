@@ -19,6 +19,7 @@ python-dotenv>=1.0.0
 # --- SERVIDOR API BACKEND ---
 fastapi>=0.100.0
 uvicorn>=0.22.0
+python-multipart>=0.0.9
 
 # --- ENTORNO DE PRUEBAS (Opcional pero recomendado para la carpeta /notebooks) ---
 notebook>=7.0.0
