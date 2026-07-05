@@ -28,3 +28,6 @@ notebook>=7.0.0
 pypandoc
 mammoth
 PyMuPDF
+
+# --- TESTS ---
+pytest>=8.0.0

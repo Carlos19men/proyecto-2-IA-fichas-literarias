@@ -267,6 +267,155 @@ def generar_ficha(request: GenerarFichaRequest):
     return extraer_ficha_desde_texto(request.texto, request.modelo, request.nombre_autor)
 
 
+class ArchivoGrupoRequest(BaseModel):
+    nombre: str
+    texto: str
+
+
+class MultimediaGrupoRequest(BaseModel):
+    nombre: str
+    tipo: Optional[str] = None
+
+
+class GenerarFichaGrupoRequest(BaseModel):
+    archivos: List[ArchivoGrupoRequest]
+    multimedia: List[MultimediaGrupoRequest] = []
+    modelo: str = "llama3"
+    nombre_autor: Optional[str] = None
+
+
+@app.post("/api/generar-ficha-grupo")
+def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
+    """
+    Recibe varios archivos de texto que el usuario agrupó como una sola entidad
+    (ej. biografía + crítica del mismo autor) y devuelve UNA sola ficha fusionada,
+    en vez de una ficha por archivo. Los archivos multimedia del grupo (fotos,
+    audio, video) se adjuntan a la ficha resultante sin generar texto para el LLM.
+
+    La respuesta incluye `conflictos`: campos donde dos archivos del grupo
+    aportaron valores distintos (nunca se descartan en silencio).
+    """
+    from src.ingestion.extractor import extraer_json_de_ficha
+    from src.ingestion.markdown_parser import complementar_desde_markdown
+    from src.ingestion.merger import adjuntar_multimedia, fusionar_fichas, tipo_multimedia_por_extension
+
+    if not request.archivos:
+        raise HTTPException(status_code=422, detail="El grupo no contiene archivos de texto.")
+
+    fichas_con_origen = []
+    archivos_fallidos: list[dict[str, str]] = []
+    for archivo in request.archivos:
+        try:
+            ficha = extraer_json_de_ficha(archivo.texto, modelo=request.modelo)
+            ficha = complementar_desde_markdown(ficha, archivo.texto)
+            fichas_con_origen.append((archivo.nombre, ficha))
+        except Exception as e:
+            archivos_fallidos.append({"archivo": archivo.nombre, "error": str(e)})
+
+    if not fichas_con_origen:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Ningún archivo del grupo pudo procesarse. Errores: {archivos_fallidos}",
+        )
+
+    resultado = fusionar_fichas(fichas_con_origen)
+    resultado.archivos_fallidos = archivos_fallidos
+
+    if request.nombre_autor and (
+        not resultado.ficha.autor.nombres or resultado.ficha.autor.nombres.lower() in ("desconocido", "")
+    ):
+        partes = request.nombre_autor.strip().split(maxsplit=1)
+        resultado.ficha.autor.nombres = partes[0]
+        resultado.ficha.autor.apellidos = partes[1] if len(partes) > 1 else ""
+        resultado.ficha.autor.nombre_completo = request.nombre_autor.strip()
+
+    if request.multimedia:
+        items = [
+            {"nombre": m.nombre, "tipo": m.tipo or tipo_multimedia_por_extension(m.nombre)}
+            for m in request.multimedia
+        ]
+        resultado.ficha = adjuntar_multimedia(resultado.ficha, items)
+
+    return resultado.to_dict()
+
+
+class DetectarEntidadRequest(BaseModel):
+    texto: str
+    modelo: str = "llama3"
+
+
+class DetectarEntidadResponse(BaseModel):
+    tipo: str  # "autor" | "mito" | "revista" | "desconocido"
+    clave: Optional[str] = None
+
+
+@app.post("/api/detectar-entidad", response_model=DetectarEntidadResponse)
+def detectar_entidad(request: DetectarEntidadRequest):
+    """
+    Detección rápida de a qué entidad pertenece un texto (autor/mito/revista),
+    SIN generar la ficha completa. El frontend usa esto para proponer grupos de
+    archivos sueltos que probablemente sean la misma ficha (ej. dos archivos
+    del mismo autor), antes de pedirle confirmación al usuario.
+
+    Primero usa los parsers determinísticos (regex, sin LLM, instantáneo).
+    Solo si no reconocen la plantilla, hace una llamada corta al LLM limitada
+    a los primeros ~2000 caracteres pidiendo únicamente el nombre/título.
+    """
+    from src.ingestion.autor_parser import es_ficha_autor, parsear_ficha_autor_desde_texto
+    from src.ingestion.mito_parser import es_ficha_mitos, parsear_ficha_mitos_desde_texto
+    from src.ingestion.revista_parser import es_ficha_revista, parsear_ficha_revista_desde_texto
+
+    texto = request.texto
+
+    if es_ficha_mitos(texto):
+        datos = parsear_ficha_mitos_desde_texto(texto)
+        mitos = (datos or {}).get("mitos_leyendas") or []
+        titulo = mitos[0].get("titulo") if mitos else None
+        return DetectarEntidadResponse(tipo="mito", clave=titulo)
+
+    if es_ficha_revista(texto):
+        datos = parsear_ficha_revista_desde_texto(texto)
+        revistas = (datos or {}).get("revistas") or []
+        titulo = revistas[0].get("titulo") if revistas else None
+        return DetectarEntidadResponse(tipo="revista", clave=titulo)
+
+    if es_ficha_autor(texto):
+        datos = parsear_ficha_autor_desde_texto(texto)
+        if datos:
+            autor = datos.get("autor") or {}
+            nombre = f"{autor.get('nombres', '')} {autor.get('apellidos', '')}".strip()
+            return DetectarEntidadResponse(tipo="autor", clave=nombre or None)
+
+    # Fallback liviano: solo el fragmento inicial, y solo se pide el nombre/título.
+    fragmento = texto[:2000]
+    try:
+        from langchain_core.prompts import ChatPromptTemplate
+        from langchain_ollama import ChatOllama
+
+        from src.config import Config
+
+        llm = ChatOllama(base_url=Config.OLLAMA_BASE_URL, model=request.modelo, temperature=0)
+        prompt = ChatPromptTemplate.from_messages(
+            [
+                (
+                    "system",
+                    "Identifica SOLO el nombre completo del autor o, si no hay autor, el título "
+                    "principal (obra, mito o revista) del siguiente fragmento. "
+                    "Responde EXCLUSIVAMENTE con ese nombre o título, sin explicaciones adicionales. "
+                    "Si no puedes identificarlo con certeza, responde exactamente: desconocido.",
+                ),
+                ("human", "{texto}"),
+            ]
+        )
+        respuesta = (prompt | llm).invoke({"texto": fragmento})
+        clave = (respuesta.content if hasattr(respuesta, "content") else str(respuesta)).strip()
+        if not clave or clave.lower() == "desconocido":
+            return DetectarEntidadResponse(tipo="desconocido", clave=None)
+        return DetectarEntidadResponse(tipo="autor", clave=clave)
+    except Exception:
+        return DetectarEntidadResponse(tipo="desconocido", clave=None)
+
+
 class GuardarFichaRequest(BaseModel):
     ficha: dict
 

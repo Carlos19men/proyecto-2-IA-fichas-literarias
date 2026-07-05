@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
-import { fileToText, isSupported, getSupportedExtensions } from "@/lib/file-converters";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { fileToText, getSupportedExtensions, isMediaFile, isSupported } from "@/lib/file-converters";
+import { archivosDesdeInput, carpetaDe, expandirDataTransferItems, type ArchivoConRuta } from "@/lib/file-tree";
+import { agruparPorClave, type ItemAgrupable } from "@/lib/entity-grouping";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
@@ -22,7 +25,13 @@ import {
   Save,
   RotateCcw,
   FolderOpen,
+  FolderInput,
   CheckCircle2,
+  Image as ImageIcon,
+  Music,
+  Video,
+  AlertTriangle,
+  ArrowLeft,
 } from "lucide-react";
 
 const MODELOS = [
@@ -33,56 +42,113 @@ const MODELOS = [
 ];
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const SIN_ASIGNAR = "__sin_asignar__";
+const NUEVO_GRUPO = "__nuevo_grupo__";
 
-interface FileEntry {
+type TipoContenido = "texto" | "multimedia";
+
+interface ArchivoProcesado {
+  id: string;
   file: File;
-  text: string | null;
-  status: "pending" | "converting" | "ready" | "error";
+  rutaRelativa: string;
+  carpeta: string | null;
+  tipo: TipoContenido;
+  texto?: string;
+  status: "procesando" | "listo" | "error";
   error?: string;
 }
 
+interface Grupo {
+  id: string;
+  nombre: string;
+  origen: "carpeta" | "propuesto" | "manual";
+  archivoIds: string[];
+  multimediaIds: string[];
+}
+
+interface Conflicto {
+  campo: string;
+  valores: { valor: string; origen: string }[];
+}
+
 interface ResultadoFicha {
-  fileName: string;
+  grupoNombre: string;
   ficha: Record<string, unknown>;
+  conflictos: Conflicto[];
+  archivosFallidos: { archivo: string; error: string }[];
   guardando: boolean;
   guardado: boolean;
+}
+
+let contadorId = 0;
+function generarId(prefijo: string): string {
+  contadorId += 1;
+  return `${prefijo}-${Date.now()}-${contadorId}`;
+}
+
+function iconoMultimedia(nombre: string) {
+  const ext = nombre.toLowerCase().split(".").pop() || "";
+  if (ext === "jpg" || ext === "png") return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
+  if (ext === "mp3") return <Music className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
+  return <Video className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
 }
 
 export function FichaDropzone() {
   const { toast } = useToast();
 
+  const [fase, setFase] = useState<"carga" | "revision" | "resultados">("carga");
   const [nombreAutor, setNombreAutor] = useState("");
-  const [files, setFiles] = useState<FileEntry[]>([]);
   const [modelo, setModelo] = useState(MODELOS[0].id);
   const [dragOver, setDragOver] = useState(false);
+
+  const [archivos, setArchivos] = useState<ArchivoProcesado[]>([]);
+  const [grupos, setGrupos] = useState<Grupo[]>([]);
+  const [sinAsignarMultimedia, setSinAsignarMultimedia] = useState<string[]>([]);
+
+  const [analizando, setAnalizando] = useState(false);
   const [generando, setGenerando] = useState(false);
   const [resultados, setResultados] = useState<ResultadoFicha[]>([]);
+
   const inputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
 
-  const processFiles = useCallback((newFiles: File[]) => {
-    const valid = newFiles.filter((f) => isSupported(f.name));
-    if (valid.length === 0) return;
+  const archivoPorId = useMemo(() => new Map(archivos.map((a) => [a.id, a])), [archivos]);
 
-    const entries: FileEntry[] = valid.map((f) => ({
-      file: f,
-      text: null,
-      status: "converting" as const,
+  // ─── Fase 1: carga de archivos/carpetas ────────────────────────────
+
+  const procesarEntradas = useCallback((entradas: ArchivoConRuta[]) => {
+    const validas = entradas.filter((e) => isSupported(e.file.name));
+    if (validas.length === 0) return;
+
+    const nuevos: ArchivoProcesado[] = validas.map(({ file, rutaRelativa }) => ({
+      id: generarId("arch"),
+      file,
+      rutaRelativa,
+      carpeta: carpetaDe(rutaRelativa),
+      tipo: isMediaFile(file.name) ? "multimedia" : "texto",
+      status: "procesando",
     }));
 
-    setFiles((prev) => [...prev, ...entries]);
+    setArchivos((prev) => [...prev, ...nuevos]);
 
-    valid.forEach(async (f) => {
+    nuevos.forEach(async (entrada) => {
+      if (entrada.tipo === "multimedia") {
+        setArchivos((prev) =>
+          prev.map((a) => (a.id === entrada.id ? { ...a, status: "listo" as const } : a))
+        );
+        return;
+      }
       try {
-        const text = await fileToText(f);
-        setFiles((prev) =>
-          prev.map((entry) => (entry.file === f ? { ...entry, text, status: "ready" as const } : entry))
+        const texto = await fileToText(entrada.file);
+        setArchivos((prev) =>
+          prev.map((a) => (a.id === entrada.id ? { ...a, texto, status: "listo" as const } : a))
         );
       } catch (err) {
-        setFiles((prev) =>
-          prev.map((entry) =>
-            entry.file === f
-              ? { ...entry, status: "error" as const, error: err instanceof Error ? err.message : String(err) }
-              : entry
+        setArchivos((prev) =>
+          prev.map((a) =>
+            a.id === entrada.id
+              ? { ...a, status: "error" as const, error: err instanceof Error ? err.message : String(err) }
+              : a
           )
         );
       }
@@ -90,47 +156,235 @@ export function FichaDropzone() {
   }, []);
 
   const handleDrop = useCallback(
-    (e: React.DragEvent) => {
+    async (e: React.DragEvent) => {
       e.preventDefault();
       setDragOver(false);
-      processFiles(Array.from(e.dataTransfer.files));
+      if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+        const entradas = await expandirDataTransferItems(e.dataTransfer.items);
+        procesarEntradas(entradas);
+      } else {
+        procesarEntradas(Array.from(e.dataTransfer.files).map((file) => ({ file, rutaRelativa: file.name })));
+      }
     },
-    [processFiles]
+    [procesarEntradas]
   );
 
   const handleFileInput = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (e.target.files) processFiles(Array.from(e.target.files));
+      if (e.target.files) procesarEntradas(archivosDesdeInput(e.target.files));
+      e.target.value = "";
     },
-    [processFiles]
+    [procesarEntradas]
   );
 
-  const removeFile = (index: number) => {
-    setFiles((prev) => prev.filter((_, i) => i !== index));
+  const removeArchivo = (id: string) => {
+    setArchivos((prev) => prev.filter((a) => a.id !== id));
   };
 
-  const readyFiles = files.filter((f) => f.status === "ready" && f.text);
-  const readyCount = readyFiles.length;
-  const variosArchivos = readyCount > 1;
+  const archivosListos = archivos.filter((a) => a.status === "listo");
+  const archivosTextoListos = archivosListos.filter((a) => a.tipo === "texto");
+  const hayArchivosProcesando = archivos.some((a) => a.status === "procesando");
+
+  // ─── Transición carga -> revisión: agrupar por carpeta y por entidad detectada ──
+
+  const handleAnalizarAgrupacion = async () => {
+    setAnalizando(true);
+
+    const textoListos = archivosListos.filter((a) => a.tipo === "texto");
+    const mediaListos = archivosListos.filter((a) => a.tipo === "multimedia");
+
+    const nuevosGrupos: Grupo[] = [];
+
+    // 1. Grupo por subcarpeta (determinístico, gana siempre).
+    const porCarpeta = new Map<string, ArchivoProcesado[]>();
+    const textoSueltos: ArchivoProcesado[] = [];
+    for (const archivo of textoListos) {
+      if (archivo.carpeta) {
+        const lista = porCarpeta.get(archivo.carpeta) || [];
+        lista.push(archivo);
+        porCarpeta.set(archivo.carpeta, lista);
+      } else {
+        textoSueltos.push(archivo);
+      }
+    }
+    for (const [carpeta, lista] of porCarpeta) {
+      nuevosGrupos.push({
+        id: generarId("grupo"),
+        nombre: carpeta,
+        origen: "carpeta",
+        archivoIds: lista.map((a) => a.id),
+        multimediaIds: [],
+      });
+    }
+
+    // 2. Archivos sueltos: detectar entidad (autor/mito/revista) y agrupar por similitud.
+    const items: ItemAgrupable[] = await Promise.all(
+      textoSueltos.map(async (archivo) => {
+        try {
+          const res = await fetch(`${API_URL}/api/detectar-entidad`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ texto: archivo.texto, modelo }),
+          });
+          if (!res.ok) return { id: archivo.id, clave: null };
+          const data = await res.json();
+          return { id: archivo.id, clave: data.clave as string | null };
+        } catch {
+          return { id: archivo.id, clave: null };
+        }
+      })
+    );
+
+    const clusters = agruparPorClave(items);
+    for (const cluster of clusters) {
+      const archivosCluster = cluster.ids
+        .map((id) => textoSueltos.find((a) => a.id === id))
+        .filter((a): a is ArchivoProcesado => Boolean(a));
+      if (archivosCluster.length === 0) continue;
+      nuevosGrupos.push({
+        id: generarId("grupo"),
+        nombre: cluster.claveRepresentativa.startsWith("arch-")
+          ? archivosCluster[0].file.name
+          : cluster.claveRepresentativa,
+        origen: archivosCluster.length > 1 ? "propuesto" : "manual",
+        archivoIds: archivosCluster.map((a) => a.id),
+        multimediaIds: [],
+      });
+    }
+
+    // 3. Multimedia: si viene de una carpeta con grupo de texto, se adjunta ahí.
+    //    Si viene suelta y solo hay un grupo en total, se adjunta automáticamente.
+    //    En cualquier otro caso queda "sin asignar" para que el usuario decida.
+    const sinAsignar: string[] = [];
+    for (const media of mediaListos) {
+      if (media.carpeta) {
+        const grupoCarpeta = nuevosGrupos.find((g) => g.origen === "carpeta" && g.nombre === media.carpeta);
+        if (grupoCarpeta) {
+          grupoCarpeta.multimediaIds.push(media.id);
+          continue;
+        }
+      }
+      if (nuevosGrupos.length === 1) {
+        nuevosGrupos[0].multimediaIds.push(media.id);
+      } else {
+        sinAsignar.push(media.id);
+      }
+    }
+
+    setGrupos(nuevosGrupos);
+    setSinAsignarMultimedia(sinAsignar);
+    setAnalizando(false);
+    setFase("revision");
+  };
+
+  // ─── Fase 2: revisión y reorganización manual de grupos ────────────
+
+  const moverArchivo = (archivoId: string, esMultimedia: boolean, destino: string) => {
+    setGrupos((prev) => {
+      let sinOrigen = prev.map((g) => ({
+        ...g,
+        archivoIds: esMultimedia ? g.archivoIds : g.archivoIds.filter((id) => id !== archivoId),
+        multimediaIds: esMultimedia ? g.multimediaIds.filter((id) => id !== archivoId) : g.multimediaIds,
+      }));
+      // Elimina grupos que quedaron completamente vacíos tras mover su único archivo.
+      sinOrigen = sinOrigen.filter((g) => g.archivoIds.length > 0 || g.multimediaIds.length > 0);
+
+      if (destino === NUEVO_GRUPO) {
+        const archivo = archivoPorId.get(archivoId);
+        sinOrigen.push({
+          id: generarId("grupo"),
+          nombre: archivo?.file.name || "Nuevo grupo",
+          origen: "manual",
+          archivoIds: esMultimedia ? [] : [archivoId],
+          multimediaIds: esMultimedia ? [archivoId] : [],
+        });
+        return sinOrigen;
+      }
+
+      return sinOrigen.map((g) =>
+        g.id === destino
+          ? {
+              ...g,
+              archivoIds: esMultimedia ? g.archivoIds : [...g.archivoIds, archivoId],
+              multimediaIds: esMultimedia ? [...g.multimediaIds, archivoId] : g.multimediaIds,
+            }
+          : g
+      );
+    });
+
+    if (esMultimedia) {
+      setSinAsignarMultimedia((prev) => prev.filter((id) => id !== archivoId));
+    }
+  };
+
+  const asignarMultimediaSuelta = (archivoId: string, grupoId: string) => {
+    setSinAsignarMultimedia((prev) => prev.filter((id) => id !== archivoId));
+    setGrupos((prev) => prev.map((g) => (g.id === grupoId ? { ...g, multimediaIds: [...g.multimediaIds, archivoId] } : g)));
+  };
+
+  const renombrarGrupo = (grupoId: string, nombre: string) => {
+    setGrupos((prev) => prev.map((g) => (g.id === grupoId ? { ...g, nombre } : g)));
+  };
+
+  const quitarArchivoDelAnalisis = (archivoId: string, esMultimedia: boolean) => {
+    setGrupos((prev) =>
+      prev
+        .map((g) => ({
+          ...g,
+          archivoIds: esMultimedia ? g.archivoIds : g.archivoIds.filter((id) => id !== archivoId),
+          multimediaIds: esMultimedia ? g.multimediaIds.filter((id) => id !== archivoId) : g.multimediaIds,
+        }))
+        .filter((g) => g.archivoIds.length > 0 || g.multimediaIds.length > 0)
+    );
+    setSinAsignarMultimedia((prev) => prev.filter((id) => id !== archivoId));
+  };
+
+  const volverACarga = () => {
+    setFase("carga");
+    setGrupos([]);
+    setSinAsignarMultimedia([]);
+  };
+
+  // ─── Fase 3: generación (una llamada por grupo) ────────────────────
 
   const handleGenerar = async () => {
-    if (readyCount === 0) return;
+    const gruposValidos = grupos.filter((g) => g.archivoIds.length > 0);
+    const gruposVacios = grupos.filter((g) => g.archivoIds.length === 0);
+
+    if (gruposVacios.length > 0) {
+      toast({
+        title: "Algunos grupos no tienen archivos de texto",
+        description: `Se omitirán: ${gruposVacios.map((g) => g.nombre).join(", ")}`,
+      });
+    }
+    if (sinAsignarMultimedia.length > 0) {
+      toast({
+        title: "Hay multimedia sin asignar",
+        description: "Esos archivos no se incluirán en ninguna ficha hasta que los asignes a un grupo.",
+      });
+    }
+    if (gruposValidos.length === 0) return;
 
     setGenerando(true);
-    setResultados([]);
+    const nuevosResultados: ResultadoFicha[] = [];
 
-    // Cada archivo se procesa por separado -> una ficha por archivo (evita mezclar autores).
-    // nombre_autor solo aplica cuando hay un único archivo.
-    const nuevos: ResultadoFicha[] = [];
-    for (const entry of readyFiles) {
+    for (const grupo of gruposValidos) {
+      const archivosTexto = grupo.archivoIds
+        .map((id) => archivoPorId.get(id))
+        .filter((a): a is ArchivoProcesado => Boolean(a && a.texto));
+      const archivosMedia = grupo.multimediaIds
+        .map((id) => archivoPorId.get(id))
+        .filter((a): a is ArchivoProcesado => Boolean(a));
+
       try {
-        const res = await fetch(`${API_URL}/api/generar-ficha`, {
+        const res = await fetch(`${API_URL}/api/generar-ficha-grupo`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            texto: entry.text,
+            archivos: archivosTexto.map((a) => ({ nombre: a.file.name, texto: a.texto })),
+            multimedia: archivosMedia.map((a) => ({ nombre: a.file.name })),
             modelo,
-            nombre_autor: !variosArchivos && nombreAutor.trim() ? nombreAutor.trim() : undefined,
+            nombre_autor: gruposValidos.length === 1 && nombreAutor.trim() ? nombreAutor.trim() : undefined,
           }),
         });
 
@@ -138,26 +392,36 @@ export function FichaDropzone() {
           const err = await res.text();
           toast({
             variant: "destructive",
-            title: `Error al generar ficha de ${entry.file.name}`,
+            title: `Error al generar ficha de "${grupo.nombre}"`,
             description: `HTTP ${res.status}: ${err.slice(0, 200)}`,
           });
           continue;
         }
 
-        const ficha = await res.json();
-        nuevos.push({ fileName: entry.file.name, ficha, guardando: false, guardado: false });
+        const data = await res.json();
+        nuevosResultados.push({
+          grupoNombre: grupo.nombre,
+          ficha: data.ficha,
+          conflictos: data.conflictos || [],
+          archivosFallidos: data.archivos_fallidos || [],
+          guardando: false,
+          guardado: false,
+        });
       } catch (err) {
         toast({
           variant: "destructive",
-          title: `No se pudo conectar con el backend (${entry.file.name})`,
+          title: `No se pudo conectar con el backend ("${grupo.nombre}")`,
           description: String(err),
         });
       }
     }
 
-    setResultados(nuevos);
+    setResultados(nuevosResultados);
     setGenerando(false);
+    setFase("resultados");
   };
+
+  // ─── Fase 4: revisión de resultados y guardado ──────────────────────
 
   const handleGuardar = async (index: number) => {
     const resultado = resultados[index];
@@ -177,7 +441,7 @@ export function FichaDropzone() {
       if (!res.ok) {
         toast({
           variant: "destructive",
-          title: `Error al guardar ${resultado.fileName}`,
+          title: `Error al guardar ${resultado.grupoNombre}`,
           description: data?.detail ? String(data.detail) : `HTTP ${res.status}`,
         });
         setResultados((prev) => prev.map((r, i) => (i === index ? { ...r, guardando: false } : r)));
@@ -202,204 +466,415 @@ export function FichaDropzone() {
   };
 
   const handleVolverAGenerar = () => {
+    setFase("carga");
+    setArchivos([]);
+    setGrupos([]);
+    setSinAsignarMultimedia([]);
     setResultados([]);
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Nombre del autor */}
-      <div className="space-y-2">
-        <Label htmlFor="nombre-autor">Nombre del autor (opcional)</Label>
-        <Input
-          id="nombre-autor"
-          value={nombreAutor}
-          onChange={(e) => setNombreAutor(e.target.value)}
-          placeholder="Ej: Ramón Isidro Montes"
-          disabled={resultados.length > 0}
-        />
-        <p className="text-sm text-muted-foreground">
-          Se usa como respaldo si la IA no logra identificar el nombre del autor. Solo aplica cuando cargas un único archivo.
-        </p>
-      </div>
+  const abrirSelectorCarpeta = () => folderInputRef.current?.click();
 
-      {resultados.length === 0 && (
-        <>
-          {/* Selector de modelo */}
-          <div className="space-y-2 max-w-xs">
-            <Label htmlFor="modelo">Modelo de IA</Label>
-            <Select value={modelo} onValueChange={setModelo}>
-              <SelectTrigger id="modelo">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {MODELOS.map((m) => (
-                  <SelectItem key={m.id} value={m.id}>
-                    {m.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+  // ─── Render ─────────────────────────────────────────────────────────
 
-          {/* Drag & Drop Zone */}
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragOver(true);
-            }}
-            onDragLeave={() => setDragOver(false)}
-            onDrop={handleDrop}
-            onClick={() => inputRef.current?.click()}
-            className={`rounded-lg border-2 border-dashed p-10 text-center transition-all cursor-pointer ${
-              dragOver
-                ? "border-primary bg-primary/5 scale-[1.01]"
-                : "border-border hover:border-primary/50"
-            }`}
-          >
-            <input
-              ref={inputRef}
-              type="file"
-              multiple
-              accept={getSupportedExtensions().join(",")}
-              onChange={handleFileInput}
-              className="hidden"
-            />
-            {dragOver ? (
-              <FolderOpen className="h-10 w-10 mx-auto mb-3 text-primary" />
-            ) : (
-              <Upload className="h-10 w-10 mx-auto mb-3 text-muted-foreground" />
-            )}
-            <p className="text-foreground font-medium">
-              {dragOver ? "Suelta los archivos aquí" : "Arrastra archivos o haz clic para seleccionar"}
-            </p>
-            <p className="text-muted-foreground text-sm mt-2">
-              Formatos: {getSupportedExtensions().join(", ")}
-            </p>
-            <p className="text-muted-foreground text-xs mt-1">
-              Cada archivo se procesa por separado (una ficha por archivo).
-            </p>
-          </div>
-
-          {/* Lista de archivos */}
-          {files.length > 0 && (
-            <div className="rounded-lg border border-border p-4 space-y-2">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-sm font-medium text-foreground">
-                  {files.length} archivo{files.length > 1 ? "s" : ""} cargado{files.length > 1 ? "s" : ""}
-                </span>
-                <button
-                  onClick={() => setFiles([])}
-                  className="text-xs text-muted-foreground hover:text-primary"
-                >
-                  Limpiar todo
-                </button>
+  if (fase === "resultados") {
+    return (
+      <div className="space-y-6">
+        {resultados.map((resultado, index) => (
+          <div key={index} className="rounded-lg border border-border p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <h3 className="text-sm font-semibold text-foreground truncate">{resultado.grupoNombre}</h3>
+                {resultado.guardado && (
+                  <span className="flex items-center gap-1 text-xs text-green-600 shrink-0">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Guardada
+                  </span>
+                )}
               </div>
-              {files.map((entry, idx) => (
-                <div key={idx} className="py-2 px-3 rounded-md bg-muted/50">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 min-w-0">
-                      {entry.status === "converting" && (
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
-                      )}
-                      {entry.status === "ready" && <FileText className="h-4 w-4 shrink-0 text-green-600" />}
-                      {entry.status === "error" && <X className="h-4 w-4 shrink-0 text-destructive" />}
-                      <span className="text-sm text-foreground truncate max-w-[240px]">{entry.file.name}</span>
-                      <span className="text-xs text-muted-foreground shrink-0">
-                        ({(entry.file.size / 1024).toFixed(1)} KB)
-                      </span>
-                    </div>
-                    <button
-                      onClick={() => removeFile(idx)}
-                      className="text-muted-foreground hover:text-destructive shrink-0"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                  {entry.status === "error" && entry.error && (
-                    <p className="text-xs text-destructive mt-1 pl-6">{entry.error}</p>
-                  )}
-                </div>
-              ))}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => navigator.clipboard.writeText(JSON.stringify(resultado.ficha, null, 2))}
+              >
+                <Copy className="h-3.5 w-3.5 mr-1" />
+                Copiar
+              </Button>
             </div>
-          )}
 
-          {/* Botón Generar */}
-          <Button
-            onClick={handleGenerar}
-            disabled={readyCount === 0 || generando}
-            className="w-full justify-center"
-          >
-            {generando ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Generando {readyCount} ficha{readyCount !== 1 ? "s" : ""}...
-              </>
-            ) : (
-              `Generar ${readyCount} ficha${readyCount !== 1 ? "s" : ""}`
-            )}
-          </Button>
-        </>
-      )}
-
-      {/* Resultados: una ficha por archivo */}
-      {resultados.length > 0 && (
-        <div className="space-y-6">
-          {resultados.map((resultado, index) => (
-            <div key={index} className="rounded-lg border border-border p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <h3 className="text-sm font-semibold text-foreground truncate">{resultado.fileName}</h3>
-                  {resultado.guardado && (
-                    <span className="flex items-center gap-1 text-xs text-green-600 shrink-0">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Guardada
-                    </span>
-                  )}
+            {resultado.conflictos.length > 0 && (
+              <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/30 p-3 space-y-1">
+                <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400 text-sm font-medium">
+                  <AlertTriangle className="h-4 w-4" />
+                  {resultado.conflictos.length} conflicto{resultado.conflictos.length > 1 ? "s" : ""} entre archivos del grupo
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => navigator.clipboard.writeText(JSON.stringify(resultado.ficha, null, 2))}
-                >
-                  <Copy className="h-3.5 w-3.5 mr-1" />
-                  Copiar
-                </Button>
+                <ul className="text-xs text-amber-700 dark:text-amber-400 space-y-0.5 pl-6 list-disc">
+                  {resultado.conflictos.map((c, i) => (
+                    <li key={i}>
+                      <strong>{c.campo}</strong>:{" "}
+                      {c.valores.map((v) => `"${v.valor}" (${v.origen})`).join(" vs. ")} — se usó el primero
+                    </li>
+                  ))}
+                </ul>
               </div>
-              <pre className="bg-muted rounded-md p-4 overflow-x-auto text-xs leading-relaxed text-foreground max-h-[400px] overflow-y-auto">
-                <code>{JSON.stringify(resultado.ficha, null, 2)}</code>
-              </pre>
-              <div className="flex justify-end">
-                <Button onClick={() => handleGuardar(index)} disabled={resultado.guardando || resultado.guardado}>
-                  {resultado.guardando ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Guardando...
-                    </>
-                  ) : resultado.guardado ? (
-                    <>
-                      <CheckCircle2 className="mr-2 h-4 w-4" />
-                      Guardada
-                    </>
-                  ) : (
-                    <>
-                      <Save className="mr-2 h-4 w-4" />
-                      Guardar ficha
-                    </>
-                  )}
-                </Button>
+            )}
+
+            {resultado.archivosFallidos.length > 0 && (
+              <div className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
+                No se pudieron procesar: {resultado.archivosFallidos.map((f) => f.archivo).join(", ")}
+              </div>
+            )}
+
+            <pre className="bg-muted rounded-md p-4 overflow-x-auto text-xs leading-relaxed text-foreground max-h-[400px] overflow-y-auto">
+              <code>{JSON.stringify(resultado.ficha, null, 2)}</code>
+            </pre>
+            <div className="flex justify-end">
+              <Button onClick={() => handleGuardar(index)} disabled={resultado.guardando || resultado.guardado}>
+                {resultado.guardando ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Guardando...
+                  </>
+                ) : resultado.guardado ? (
+                  <>
+                    <CheckCircle2 className="mr-2 h-4 w-4" />
+                    Guardada
+                  </>
+                ) : (
+                  <>
+                    <Save className="mr-2 h-4 w-4" />
+                    Guardar ficha
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        ))}
+
+        <div className="flex justify-end">
+          <Button variant="outline" onClick={handleVolverAGenerar}>
+            <RotateCcw className="mr-2 h-4 w-4" />
+            Volver a generar
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (fase === "revision") {
+    const opcionesDestino = (grupoActualId: string) => grupos.filter((g) => g.id !== grupoActualId);
+
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <button
+            onClick={volverACarga}
+            className="flex items-center gap-1 text-sm text-muted-foreground hover:text-primary"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Volver a cargar archivos
+          </button>
+          <span className="text-sm text-muted-foreground">
+            {grupos.length} ficha{grupos.length !== 1 ? "s" : ""} propuesta{grupos.length !== 1 ? "s" : ""}
+          </span>
+        </div>
+
+        <p className="text-sm text-muted-foreground">
+          Revisa cómo se agruparon los archivos antes de generar. Cada grupo se convertirá en{" "}
+          <strong>una sola ficha</strong>. Usa &quot;Mover a&quot; si algún archivo quedó en el grupo equivocado.
+        </p>
+
+        {grupos.length === 1 && (
+          <div className="space-y-2 max-w-sm">
+            <Label htmlFor="nombre-autor">Nombre del autor (opcional)</Label>
+            <Input
+              id="nombre-autor"
+              value={nombreAutor}
+              onChange={(e) => setNombreAutor(e.target.value)}
+              placeholder="Ej: Ramón Isidro Montes"
+            />
+            <p className="text-xs text-muted-foreground">Respaldo si la IA no logra identificar el nombre.</p>
+          </div>
+        )}
+
+        <div className="space-y-4">
+          {grupos.map((grupo) => (
+            <div key={grupo.id} className="rounded-lg border border-border p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Input
+                  value={grupo.nombre}
+                  onChange={(e) => renombrarGrupo(grupo.id, e.target.value)}
+                  className="max-w-xs font-medium"
+                />
+                <Badge variant={grupo.origen === "carpeta" ? "default" : "secondary"}>
+                  {grupo.origen === "carpeta" ? "Carpeta" : grupo.origen === "propuesto" ? "Detectado" : "Individual"}
+                </Badge>
+              </div>
+
+              <div className="space-y-1.5">
+                {grupo.archivoIds.map((id) => {
+                  const archivo = archivoPorId.get(id);
+                  if (!archivo) return null;
+                  return (
+                    <div key={id} className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-md bg-muted/50">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span className="text-sm truncate max-w-[220px]">{archivo.file.name}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Select onValueChange={(v) => moverArchivo(id, false, v)}>
+                          <SelectTrigger className="h-7 w-[140px] text-xs">
+                            <SelectValue placeholder="Mover a..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {opcionesDestino(grupo.id).map((g) => (
+                              <SelectItem key={g.id} value={g.id}>
+                                {g.nombre}
+                              </SelectItem>
+                            ))}
+                            <SelectItem value={NUEVO_GRUPO}>Nuevo grupo</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <button
+                          onClick={() => quitarArchivoDelAnalisis(id, false)}
+                          className="text-muted-foreground hover:text-destructive"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {grupo.multimediaIds.map((id) => {
+                  const archivo = archivoPorId.get(id);
+                  if (!archivo) return null;
+                  return (
+                    <div
+                      key={id}
+                      className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-md bg-muted/30 border border-dashed border-border"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {iconoMultimedia(archivo.file.name)}
+                        <span className="text-sm truncate max-w-[220px]">{archivo.file.name}</span>
+                        <Badge variant="outline" className="text-[10px]">
+                          multimedia
+                        </Badge>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Select onValueChange={(v) => moverArchivo(id, true, v)}>
+                          <SelectTrigger className="h-7 w-[140px] text-xs">
+                            <SelectValue placeholder="Mover a..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {opcionesDestino(grupo.id).map((g) => (
+                              <SelectItem key={g.id} value={g.id}>
+                                {g.nombre}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <button
+                          onClick={() => quitarArchivoDelAnalisis(id, true)}
+                          className="text-muted-foreground hover:text-destructive"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {grupo.archivoIds.length === 0 && (
+                  <p className="text-xs text-amber-600">
+                    Este grupo no tiene archivos de texto: no se generará ninguna ficha para él.
+                  </p>
+                )}
               </div>
             </div>
           ))}
+        </div>
 
-          <div className="flex justify-end">
-            <Button variant="outline" onClick={handleVolverAGenerar}>
-              <RotateCcw className="mr-2 h-4 w-4" />
-              Volver a generar
-            </Button>
+        {sinAsignarMultimedia.length > 0 && (
+          <div className="rounded-lg border border-dashed border-amber-400 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400 text-sm font-medium">
+              <AlertTriangle className="h-4 w-4" />
+              Multimedia sin asignar
+            </div>
+            {sinAsignarMultimedia.map((id) => {
+              const archivo = archivoPorId.get(id);
+              if (!archivo) return null;
+              return (
+                <div key={id} className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-md bg-muted/50">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {iconoMultimedia(archivo.file.name)}
+                    <span className="text-sm truncate max-w-[220px]">{archivo.file.name}</span>
+                  </div>
+                  <Select onValueChange={(v) => asignarMultimediaSuelta(id, v)}>
+                    <SelectTrigger className="h-7 w-[160px] text-xs">
+                      <SelectValue placeholder="Asignar a grupo..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {grupos.map((g) => (
+                        <SelectItem key={g.id} value={g.id}>
+                          {g.nombre}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              );
+            })}
           </div>
+        )}
+
+        <Button onClick={handleGenerar} disabled={generando} className="w-full justify-center">
+          {generando ? (
+            <>
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              Generando fichas...
+            </>
+          ) : (
+            `Generar ${grupos.filter((g) => g.archivoIds.length > 0).length} ficha${
+              grupos.filter((g) => g.archivoIds.length > 0).length !== 1 ? "s" : ""
+            }`
+          )}
+        </Button>
+      </div>
+    );
+  }
+
+  // fase === "carga"
+  return (
+    <div className="space-y-6">
+      <div className="space-y-2 max-w-xs">
+        <Label htmlFor="modelo">Modelo de IA</Label>
+        <Select value={modelo} onValueChange={setModelo}>
+          <SelectTrigger id="modelo">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {MODELOS.map((m) => (
+              <SelectItem key={m.id} value={m.id}>
+                {m.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOver(true);
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={handleDrop}
+        onClick={() => inputRef.current?.click()}
+        className={`rounded-lg border-2 border-dashed p-10 text-center transition-all cursor-pointer ${
+          dragOver ? "border-primary bg-primary/5 scale-[1.01]" : "border-border hover:border-primary/50"
+        }`}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          accept={getSupportedExtensions().join(",")}
+          onChange={handleFileInput}
+          className="hidden"
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          onChange={handleFileInput}
+          className="hidden"
+          {...({ webkitdirectory: "true", directory: "true" } as Record<string, string>)}
+        />
+        {dragOver ? (
+          <FolderOpen className="h-10 w-10 mx-auto mb-3 text-primary" />
+        ) : (
+          <Upload className="h-10 w-10 mx-auto mb-3 text-muted-foreground" />
+        )}
+        <p className="text-foreground font-medium">
+          {dragOver ? "Suelta los archivos o carpetas aquí" : "Arrastra archivos o carpetas, o haz clic para seleccionar"}
+        </p>
+        <p className="text-muted-foreground text-sm mt-2">Formatos: {getSupportedExtensions().join(", ")}</p>
+        <p className="text-muted-foreground text-xs mt-1">
+          Una subcarpeta = una ficha. Archivos sueltos del mismo autor se agrupan automáticamente (con confirmación).
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="mt-4"
+          onClick={(e) => {
+            e.stopPropagation();
+            abrirSelectorCarpeta();
+          }}
+        >
+          <FolderInput className="mr-2 h-4 w-4" />
+          Seleccionar carpeta
+        </Button>
+      </div>
+
+      {archivos.length > 0 && (
+        <div className="rounded-lg border border-border p-4 space-y-2">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-sm font-medium text-foreground">
+              {archivos.length} archivo{archivos.length > 1 ? "s" : ""} cargado{archivos.length > 1 ? "s" : ""}
+            </span>
+            <button onClick={() => setArchivos([])} className="text-xs text-muted-foreground hover:text-primary">
+              Limpiar todo
+            </button>
+          </div>
+          {archivos.map((entry) => (
+            <div key={entry.id} className="py-2 px-3 rounded-md bg-muted/50">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 min-w-0">
+                  {entry.status === "procesando" && (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
+                  )}
+                  {entry.status === "listo" && entry.tipo === "texto" && (
+                    <FileText className="h-4 w-4 shrink-0 text-green-600" />
+                  )}
+                  {entry.status === "listo" && entry.tipo === "multimedia" && iconoMultimedia(entry.file.name)}
+                  {entry.status === "error" && <X className="h-4 w-4 shrink-0 text-destructive" />}
+                  <span className="text-sm text-foreground truncate max-w-[220px]">{entry.rutaRelativa}</span>
+                  <span className="text-xs text-muted-foreground shrink-0">
+                    ({(entry.file.size / 1024).toFixed(1)} KB)
+                  </span>
+                  {entry.carpeta && (
+                    <Badge variant="outline" className="text-[10px] shrink-0">
+                      {entry.carpeta}
+                    </Badge>
+                  )}
+                </div>
+                <button onClick={() => removeArchivo(entry.id)} className="text-muted-foreground hover:text-destructive shrink-0">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {entry.status === "error" && entry.error && (
+                <p className="text-xs text-destructive mt-1 pl-6">{entry.error}</p>
+              )}
+            </div>
+          ))}
         </div>
       )}
+
+      <Button
+        onClick={handleAnalizarAgrupacion}
+        disabled={archivosTextoListos.length === 0 || hayArchivosProcesando || analizando}
+        className="w-full justify-center"
+      >
+        {analizando ? (
+          <>
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            Analizando agrupación...
+          </>
+        ) : (
+          "Continuar"
+        )}
+      </Button>
     </div>
   );
 }

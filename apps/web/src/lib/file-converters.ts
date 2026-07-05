@@ -42,6 +42,13 @@ export function getSupportedExtensions(): string[] {
   return [...SUPPORTED_EXTENSIONS];
 }
 
+const MEDIA_EXTENSIONS: SupportedExtension[] = [".jpg", ".png", ".mp3", ".mp4"];
+
+/** True si el archivo es multimedia (no debe convertirse a texto ni mandarse al LLM). */
+export function isMediaFile(filename: string): boolean {
+  return MEDIA_EXTENSIONS.includes(getExtension(filename) as SupportedExtension);
+}
+
 export async function fileToText(file: File): Promise<string> {
   const ext = getExtension(file.name) as SupportedExtension;
 
