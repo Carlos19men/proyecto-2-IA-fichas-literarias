@@ -2,6 +2,10 @@ from pydantic import BaseModel, Field
 from typing import List, Optional
 from datetime import date
 
+# Campo "autor" opcional: las fichas de Mitos/Leyendas (y otras que no tengan
+# un autor biográfico) se representan sin nodo Autor, evitando el placeholder
+# falso "nombres=pemón / apellidos=comunidad creadora".
+
 # ============================================================================
 # MODELOS AUXILIARES / ESTRUCTURAS COMPARTIDAS
 # ============================================================================
@@ -165,6 +169,10 @@ class MitoLeyendaSchema(BaseModel):
     texto_completo: Optional[str] = Field(None, description="Texto completo del mito o leyenda")
     tema_principal: str = Field(description="Tema principal: cosmogonía, héroes, animales, etc.")
     descripcion: Optional[str] = Field(None, description="Descripción y análisis del mito")
+    # Referencias bibliográficas de la fuente del mito (obra original y crítica),
+    # usadas en fichas de mito/leyenda que no tienen nodo Autor asociado.
+    obra_referencia: Optional[str] = Field(None, description="Referencia de la obra/compilación donde se publicó el mito")
+    critica_referencia: Optional[dict] = Field(None, description="Crítica bibliográfica asociada al mito (tipo, autor, titulo, fecha_publicacion, referencia_bibliografica, descripcion_resumen)")
     multimedia: List[Multimedia] = Field(default=[], description="Imágenes JPG, audio, video")
 
 # ============================================================================
@@ -172,8 +180,14 @@ class MitoLeyendaSchema(BaseModel):
 # ============================================================================
 
 class FichaLiterariaSchema(BaseModel):
-    """Ficha literaria completa que integra autor, obras, crítica y agrupaciones."""
-    autor: AutorSchema = Field(description="Información completa del autor")
+    """Ficha literaria completa que integra autor, obras, crítica y agrupaciones.
+
+    `autor` es opcional: en fichas de Mitos/Leyendas (y otras entidades sin
+    autor biográfico) debe quedar en None para no generar un nodo Autor falso
+    en Neo4j. La entidad principal vive entonces en su lista correspondiente
+    (p. ej. `mitos_leyendas`).
+    """
+    autor: Optional[AutorSchema] = Field(None, description="Información completa del autor (None en fichas sin autor, p. ej. mitos/leyendas)")
     
     # Colecciones y agrupaciones
     agrupaciones: List[AgrupacionSchema] = Field(default=[], description="Agrupaciones a las que perteneció")

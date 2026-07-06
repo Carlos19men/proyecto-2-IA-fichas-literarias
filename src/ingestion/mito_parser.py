@@ -163,46 +163,32 @@ def parsear_ficha_mitos_desde_texto(texto: str) -> Optional[dict]:
     if not titulo and not comunidad:
         return None
 
-    # Autor mínimo requerido por el schema: representa la comunidad creadora
     comunidad_str = (comunidad or "desconocida").strip()
     titulo_mito = titulo or "mito sin título"
 
     obra_bib = _parsear_obra_bibliografica(texto)
     critica = _parsear_critica_bibliografica(texto)
 
-    obras = [{
+    # En fichas de mito/leyenda NO se construye un Autor (era un placeholder
+    # falso "nombres=pemón / apellidos=comunidad creadora"). La entidad
+    # principal es el mito; la obra y la crítica bibliográficas se conservan
+    # como metadatos del propio mito (referencia editorial + crítica fuente),
+    # sin duplicarlas en un Autor inexistente.
+    mito = {
         "titulo": titulo_mito,
-        "genero": "mito/leyenda",
-        "fecha_publicacion": (obra_bib or {}).get("fecha_publicacion", "desconocida"),
-        "descripcion": descripcion,
+        "comunidad_creadora": comunidad_str,
+        "lugar_difusion": lugar,
         "idioma_original": idioma or "español",
+        "texto_completo": texto_mito,
+        "tema_principal": tema or "desconocido",
+        "descripcion": descripcion,
+        "obra_referencia": (obra_bib or {}).get("linea") if obra_bib else None,
+        "critica_referencia": critica,
         "multimedia": [],
-    }]
-
-    criticas = [critica] if critica else []
+    }
 
     return {
-        "autor": {
-            "nombres": comunidad_str,
-            "apellidos": "comunidad creadora",
-            "sexo": "no aplica",
-            "actividad_relevante": "",
-            "tematica_principal": tema or "Mitología y tradición oral",
-            "genero_principal": "mito/leyenda",
-            "criticas": criticas,
-            "obras": obras,
-            "multimedia": [],
-        },
-        "mitos_leyendas": [{
-            "titulo": titulo_mito,
-            "comunidad_creadora": comunidad_str,
-            "lugar_difusion": lugar,
-            "idioma_original": idioma or "español",
-            "texto_completo": texto_mito,
-            "tema_principal": tema or "desconocido",
-            "descripcion": descripcion,
-            "multimedia": [],
-        }],
+        "mitos_leyendas": [mito],
     }
 
 
@@ -248,16 +234,9 @@ def mapear_claves_planas_mito(data: dict) -> dict:
     }
     data["mitos_leyendas"] = [mito]
 
-    if "autor" not in data or not isinstance(data.get("autor"), dict):
-        data["autor"] = {
-            "nombres": comunidad,
-            "apellidos": "comunidad creadora",
-            "sexo": "no aplica",
-            "criticas": [],
-            "obras": [],
-            "multimedia": [],
-        }
-    data["autor"]["criticas"] = []
+    # En fichas de mito no se construye Autor (era un placeholder falso).
+    # Eliminamos cualquier autor residual que el LLM haya inventado.
+    data.pop("autor", None)
 
     for clave in list(data.keys()):
         if _normalizar_clave(str(clave)) in flat and clave not in reservadas:

@@ -166,12 +166,13 @@ def fusionar_fichas(fichas_con_origen: list[tuple[str, FichaLiterariaSchema]]) -
     archivos_procesados = [nombre for nombre, _ in fichas_con_origen]
 
     nombre_base, ficha_base = fichas_con_origen[0]
-    autor_data = ficha_base.autor.model_dump()
-    origen_por_campo = {campo: nombre_base for campo in CAMPOS_ESCALARES_AUTOR}
+    tiene_autor = ficha_base.autor is not None
+    autor_data = ficha_base.autor.model_dump() if tiene_autor else None
+    origen_por_campo = {campo: nombre_base for campo in CAMPOS_ESCALARES_AUTOR} if tiene_autor else {}
 
-    obras = list(ficha_base.autor.obras)
-    criticas = list(ficha_base.autor.criticas)
-    multimedia = list(ficha_base.autor.multimedia)
+    obras = list(ficha_base.autor.obras) if tiene_autor else []
+    criticas = list(ficha_base.autor.criticas) if tiene_autor else []
+    multimedia = list(ficha_base.autor.multimedia) if tiene_autor else []
     revistas = list(ficha_base.revistas)
     agrupaciones = list(ficha_base.agrupaciones)
     antologias = list(ficha_base.antologias)
@@ -179,46 +180,54 @@ def fusionar_fichas(fichas_con_origen: list[tuple[str, FichaLiterariaSchema]]) -
     chunks = list(ficha_base.chunks)
 
     for nombre_archivo, ficha in fichas_con_origen[1:]:
-        autor_nuevo = ficha.autor.model_dump()
+        ficha_tiene_autor = ficha.autor is not None
+        autor_nuevo = ficha.autor.model_dump() if ficha_tiene_autor else {}
 
-        for campo in CAMPOS_ESCALARES_AUTOR:
-            valor_actual = autor_data.get(campo)
-            valor_nuevo = autor_nuevo.get(campo)
-            era_vacio = es_valor_vacio(valor_actual)
-            autor_data[campo] = _fusionar_escalar(
-                campo,
-                valor_actual,
-                valor_nuevo,
-                origen_por_campo.get(campo, nombre_base),
-                nombre_archivo,
-                conflictos,
-            )
-            if era_vacio and not es_valor_vacio(valor_nuevo):
-                origen_por_campo[campo] = nombre_archivo
+        # Si la ficha base no tenía autor pero esta sí (o viceversa), no
+        # forzamos autor: prevalece la entidad principal de la ficha base.
+        if tiene_autor and ficha_tiene_autor:
+            for campo in CAMPOS_ESCALARES_AUTOR:
+                valor_actual = autor_data.get(campo)
+                valor_nuevo = autor_nuevo.get(campo)
+                era_vacio = es_valor_vacio(valor_actual)
+                autor_data[campo] = _fusionar_escalar(
+                    campo,
+                    valor_actual,
+                    valor_nuevo,
+                    origen_por_campo.get(campo, nombre_base),
+                    nombre_archivo,
+                    conflictos,
+                )
+                if era_vacio and not es_valor_vacio(valor_nuevo):
+                    origen_por_campo[campo] = nombre_archivo
 
-        for campo in CAMPOS_TEXTO_LARGO_AUTOR:
-            autor_data[campo] = _fusionar_texto_largo(autor_data.get(campo), autor_nuevo.get(campo))
+            for campo in CAMPOS_TEXTO_LARGO_AUTOR:
+                autor_data[campo] = _fusionar_texto_largo(autor_data.get(campo), autor_nuevo.get(campo))
 
-        for campo in CAMPOS_LUGAR_AUTOR:
-            if es_valor_vacio(autor_data.get(campo)) and not es_valor_vacio(autor_nuevo.get(campo)):
-                autor_data[campo] = autor_nuevo.get(campo)
+            for campo in CAMPOS_LUGAR_AUTOR:
+                if es_valor_vacio(autor_data.get(campo)) and not es_valor_vacio(autor_nuevo.get(campo)):
+                    autor_data[campo] = autor_nuevo.get(campo)
 
-        obras = _dedupe_lista(obras, ficha.autor.obras, _clave_titulo)
-        criticas = _dedupe_lista(criticas, ficha.autor.criticas, _clave_critica)
-        multimedia = _dedupe_lista(multimedia, ficha.autor.multimedia, lambda m: m.enlace)
+            obras = _dedupe_lista(obras, ficha.autor.obras, _clave_titulo)
+            criticas = _dedupe_lista(criticas, ficha.autor.criticas, _clave_critica)
+            multimedia = _dedupe_lista(multimedia, ficha.autor.multimedia, lambda m: m.enlace)
+
         revistas = _dedupe_lista(revistas, ficha.revistas, _clave_titulo)
         agrupaciones = _dedupe_lista(agrupaciones, ficha.agrupaciones, lambda a: _clave_titulo(a, "nombre"))
         antologias = _dedupe_lista(antologias, ficha.antologias, _clave_titulo)
         mitos = _dedupe_lista(mitos, ficha.mitos_leyendas, _clave_titulo)
         chunks = chunks + list(ficha.chunks)
 
-    autor_data["obras"] = obras
-    autor_data["criticas"] = criticas
-    autor_data["multimedia"] = multimedia
-    autor_data["text"] = generar_resumen_autor(autor_data)
+    autor_final = None
+    if tiene_autor and autor_data is not None:
+        autor_data["obras"] = obras
+        autor_data["criticas"] = criticas
+        autor_data["multimedia"] = multimedia
+        autor_data["text"] = generar_resumen_autor(autor_data)
+        autor_final = AutorSchema(**autor_data)
 
     ficha_fusionada = FichaLiterariaSchema(
-        autor=AutorSchema(**autor_data),
+        autor=autor_final,
         revistas=revistas,
         agrupaciones=agrupaciones,
         antologias=antologias,
@@ -235,17 +244,38 @@ def fusionar_fichas(fichas_con_origen: list[tuple[str, FichaLiterariaSchema]]) -
 
 def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict[str, str]]) -> FichaLiterariaSchema:
     """
-    Adjunta archivos multimedia del grupo (fotos, audio, video) al autor de la
-    ficha ya extraída/fusionada, sin duplicar los que ya venían del texto.
+    Adjunta archivos multimedia del grupo (fotos, audio, video) a la ficha ya
+    extraída/fusionada, sin duplicar los que ya venían del texto.
 
-    archivos: [{"nombre": "foto.jpg", "tipo": "imagen"}, ...]
+    - Si la ficha tiene autor, se adjuntan al autor.
+    - Si no tiene autor (p. ej. mito/leyenda), se adjuntan al primer mito/leyenda
+      (o a la primera revista si fuera una ficha de revista sin autor).
     """
-    existentes = {m.enlace for m in ficha.autor.multimedia}
+    if ficha.autor is not None:
+        existentes = {m.enlace for m in ficha.autor.multimedia}
+        nuevos = [
+            Multimedia(enlace=item["nombre"], tipo=item.get("tipo") or tipo_multimedia_por_extension(item["nombre"]))
+            for item in archivos
+            if item["nombre"] not in existentes
+        ]
+        if nuevos:
+            ficha.autor.multimedia = list(ficha.autor.multimedia) + nuevos
+        return ficha
+
+    # Ficha sin autor: adjuntar al primer mito/leyenda o revista disponible.
+    destino_lista = None
+    if ficha.mitos_leyendas:
+        destino_lista = ficha.mitos_leyendas[0].multimedia
+    elif ficha.revistas:
+        destino_lista = ficha.revistas[0].multimedia
+    if destino_lista is None:
+        return ficha
+    existentes = {m.enlace for m in destino_lista}
     nuevos = [
         Multimedia(enlace=item["nombre"], tipo=item.get("tipo") or tipo_multimedia_por_extension(item["nombre"]))
         for item in archivos
         if item["nombre"] not in existentes
     ]
     if nuevos:
-        ficha.autor.multimedia = list(ficha.autor.multimedia) + nuevos
+        destino_lista.extend(nuevos)
     return ficha

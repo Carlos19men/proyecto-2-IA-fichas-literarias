@@ -24,6 +24,7 @@ Relaciones creadas:
 """
 
 import hashlib
+import json
 from typing import Optional, List
 from neo4j import Session
 
@@ -445,8 +446,12 @@ def _upsert_antologia(session: Session, antologia: AntologiaSchema, autor_id: st
     return antologia_id
 
 
-def _upsert_mito_leyenda(session: Session, mito: MitoLeyendaSchema, autor_id: str) -> str:
-    """Inserta un Mito/Leyenda y lo relaciona con el Autor."""
+def _upsert_mito_leyenda(session: Session, mito: MitoLeyendaSchema, autor_id: Optional[str]) -> str:
+    """Inserta un Mito/Leyenda y, si se provee autor_id, lo relaciona con el Autor.
+
+    En fichas de mito/leyenda sin autor biográfico, autor_id es None y el
+    MitoLeyenda se persists como nodo principal (sin colgar de un Autor falso).
+    """
     mito_id = generar_id("MITO", mito.titulo)
 
     props = _limpiar({
@@ -455,23 +460,37 @@ def _upsert_mito_leyenda(session: Session, mito: MitoLeyendaSchema, autor_id: st
         "texto_completo":     mito.texto_completo,
         "tema_principal":     mito.tema_principal,
         "descripcion":        mito.descripcion,
+        "obra_referencia":    mito.obra_referencia,
+        "critica_referencia": json.dumps(mito.critica_referencia, ensure_ascii=False) if mito.critica_referencia else None,
         **_lugar_a_props(mito.lugar_difusion, "lugar_difusion"),
     })
 
-    session.run(
-        """
-        MATCH (a:Autor {fichaId: $autorId})
-        MERGE (ml:MitoLeyenda {titulo: $titulo})
-        ON CREATE SET ml += $props, ml.fichaId = $fichaId
-        ON MATCH  SET ml += $props
-        WITH a, ml
-        MERGE (a)-[:RELACIONADO_CON]->(ml)
-        """,
-        autorId=autor_id,
-        titulo=mito.titulo,
-        props=props,
-        fichaId=mito_id,
-    )
+    if autor_id:
+        session.run(
+            """
+            MATCH (a:Autor {fichaId: $autorId})
+            MERGE (ml:MitoLeyenda {titulo: $titulo})
+            ON CREATE SET ml += $props, ml.fichaId = $fichaId
+            ON MATCH  SET ml += $props
+            WITH a, ml
+            MERGE (a)-[:RELACIONADO_CON]->(ml)
+            """,
+            autorId=autor_id,
+            titulo=mito.titulo,
+            props=props,
+            fichaId=mito_id,
+        )
+    else:
+        session.run(
+            """
+            MERGE (ml:MitoLeyenda {titulo: $titulo})
+            ON CREATE SET ml += $props, ml.fichaId = $fichaId
+            ON MATCH  SET ml += $props
+            """,
+            titulo=mito.titulo,
+            props=props,
+            fichaId=mito_id,
+        )
     return mito_id
 
 
@@ -509,59 +528,71 @@ def _upsert_chunk(session: Session, chunk: ChunkSchema, autor_id: str) -> str:
 def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
     """
     Persiste una FichaLiterariaSchema completa en Neo4j.
-    Retorna el fichaId del autor insertado/actualizado.
+    Retorna el fichaId del autor insertado/actualizado, o el id del primer
+    mito/leyenda cuando la ficha no tiene autor (p. ej. mitos/leyendas).
     """
     autor = ficha.autor
+    autor_id: Optional[str] = None
 
-    # 1. Autor
-    print(f"   📌 Insertando autor: {autor.nombres} {autor.apellidos}")
-    autor_id = _upsert_autor(session, autor)
+    if autor is not None:
+        # 1. Autor
+        print(f"   📌 Insertando autor: {autor.nombres} {autor.apellidos}")
+        autor_id = _upsert_autor(session, autor)
 
-    # 2. Familiares destacados
-    for fam in autor.familiares_destacados:
-        _upsert_familiar(session, autor_id, fam)
+        # 2. Familiares destacados
+        for fam in autor.familiares_destacados:
+            _upsert_familiar(session, autor_id, fam)
 
-    # 3. Obras
-    obras_ids = []
-    for obra in autor.obras:
-        obra_id = _upsert_obra(session, obra, autor_id)
-        obras_ids.append(obra_id)
-        for media in obra.multimedia:
-            _upsert_multimedia(session, media, "Obra", {"titulo": obra.titulo})
+        # 3. Obras
+        obras_ids = []
+        for obra in autor.obras:
+            obra_id = _upsert_obra(session, obra, autor_id)
+            obras_ids.append(obra_id)
+            for media in obra.multimedia:
+                _upsert_multimedia(session, media, "Obra", {"titulo": obra.titulo})
 
-    # 4. Críticas
-    for critica in autor.criticas:
-        _upsert_critica(session, critica, autor_id, obras_ids)
+        # 4. Críticas
+        for critica in autor.criticas:
+            _upsert_critica(session, critica, autor_id, obras_ids)
 
-    # 5. Multimedia del autor
-    for media in autor.multimedia:
-        _upsert_multimedia(session, media, "Autor", {"fichaId": autor_id})
+        # 5. Multimedia del autor
+        for media in autor.multimedia:
+            _upsert_multimedia(session, media, "Autor", {"fichaId": autor_id})
 
-    # 6. Chunks
-    for chunk in ficha.chunks:
-        _upsert_chunk(session, chunk, autor_id)
+        # 6. Chunks
+        for chunk in ficha.chunks:
+            _upsert_chunk(session, chunk, autor_id)
 
-    # 7. Agrupaciones
-    for ag in ficha.agrupaciones:
-        _upsert_agrupacion(session, ag, autor_id)
+        # 7. Agrupaciones
+        for ag in ficha.agrupaciones:
+            _upsert_agrupacion(session, ag, autor_id)
 
-    # 8. Revistas
-    for revista in ficha.revistas:
-        _upsert_revista(session, revista, autor_id, obras_ids)
-        for media in revista.multimedia:
-            _upsert_multimedia(session, media, "Revista", {"titulo": revista.titulo})
+        # 8. Revistas
+        for revista in ficha.revistas:
+            _upsert_revista(session, revista, autor_id, obras_ids)
+            for media in revista.multimedia:
+                _upsert_multimedia(session, media, "Revista", {"titulo": revista.titulo})
 
-    # 9. Antologías
-    for antologia in ficha.antologias:
-        _upsert_antologia(session, antologia, autor_id, obras_ids)
-        for media in antologia.multimedia:
-            _upsert_multimedia(session, media, "Antologia", {"titulo": antologia.titulo})
+        # 9. Antologías
+        for antologia in ficha.antologias:
+            _upsert_antologia(session, antologia, autor_id, obras_ids)
+            for media in antologia.multimedia:
+                _upsert_multimedia(session, media, "Antologia", {"titulo": antologia.titulo})
+    else:
+        obras_ids = []
+        print("   📌 Ficha sin autor (p. ej. mito/leyenda): insertando entidad principal sin nodo Autor.")
 
-    # 10. Mitos y Leyendas
+    # 10. Mitos y Leyendas (pueden existir con o sin autor)
+    primer_mito_id: Optional[str] = None
     for mito in ficha.mitos_leyendas:
-        _upsert_mito_leyenda(session, mito, autor_id)
+        mito_id = _upsert_mito_leyenda(session, mito, autor_id)
+        if primer_mito_id is None:
+            primer_mito_id = mito_id
         for media in mito.multimedia:
             _upsert_multimedia(session, media, "MitoLeyenda", {"titulo": mito.titulo})
 
-    print(f"   ✅ Ficha guardada: {autor.nombres} {autor.apellidos} | Obras: {len(autor.obras)} | Críticas: {len(autor.criticas)} | Chunks: {len(ficha.chunks)}")
-    return autor_id
+    if autor is not None:
+        print(f"   ✅ Ficha guardada: {autor.nombres} {autor.apellidos} | Obras: {len(autor.obras)} | Críticas: {len(autor.criticas)} | Chunks: {len(ficha.chunks)}")
+        return autor_id
+    print(f"   ✅ Ficha guardada sin autor | Mitos/Leyendas: {len(ficha.mitos_leyendas)}")
+    return primer_mito_id or ""

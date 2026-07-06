@@ -121,33 +121,36 @@ def poblar_embeddings(ficha: FichaLiterariaSchema) -> FichaLiterariaSchema:
     """
     print("🧮 Generando embeddings con LangChain + Ollama...")
 
+    autor = ficha.autor
+
     # 1. Embeddings de Críticas del autor — BATCH
-    if ficha.autor.criticas:
-        textos_criticas = [_texto_critica(c) for c in ficha.autor.criticas]
+    if autor is not None and autor.criticas:
+        textos_criticas = [_texto_critica(c) for c in autor.criticas]
         vectores_criticas = generar_embeddings_batch(textos_criticas)
-        for critica, vector in zip(ficha.autor.criticas, vectores_criticas):
+        for critica, vector in zip(autor.criticas, vectores_criticas):
             critica.embedding = vector
 
     # 2. Embedding del Autor — individual
-    texto_autor = _texto_autor(ficha)
-    if texto_autor.strip():
-        ficha.autor.embedding = generar_embedding(texto_autor)  # type: ignore[attr-defined]
+    if autor is not None:
+        texto_autor = _texto_autor(ficha)
+        if texto_autor.strip():
+            autor.embedding = generar_embedding(texto_autor)  # type: ignore[attr-defined]
 
-    # 3. Embeddings de multimedia del autor — individual (URLs de enlace)
-    for media in ficha.autor.multimedia:
-        media.embedding = generar_embedding(media.enlace)
+        # 3. Embeddings de multimedia del autor — individual (URLs de enlace)
+        for media in autor.multimedia:
+            media.embedding = generar_embedding(media.enlace)
 
-    # 4. Embeddings de Obras y su multimedia — BATCH para obras
-    if ficha.autor.obras:
-        textos_obras = [
-            f"{obra.titulo}. {obra.descripcion or ''}".strip()
-            for obra in ficha.autor.obras
-        ]
-        vectores_obras = generar_embeddings_batch(textos_obras)
-        for obra, vector in zip(ficha.autor.obras, vectores_obras):
-            obra.embedding = vector
-            for media in obra.multimedia:
-                media.embedding = generar_embedding(media.enlace)
+        # 4. Embeddings de Obras y su multimedia — BATCH para obras
+        if autor.obras:
+            textos_obras = [
+                f"{obra.titulo}. {obra.descripcion or ''}".strip()
+                for obra in autor.obras
+            ]
+            vectores_obras = generar_embeddings_batch(textos_obras)
+            for obra, vector in zip(autor.obras, vectores_obras):
+                obra.embedding = vector
+                for media in obra.multimedia:
+                    media.embedding = generar_embedding(media.enlace)
 
     # 5. Agrupaciones — sin embedding por ahora
     for agrupacion in ficha.agrupaciones:
@@ -187,6 +190,8 @@ def _texto_critica(critica: CriticaSchema) -> str:
 
 def _texto_autor(ficha: FichaLiterariaSchema) -> str:
     a = ficha.autor
+    if a is None:
+        return ""
     partes = [
         a.tematica_principal or "",
         a.actividad_relevante or "",

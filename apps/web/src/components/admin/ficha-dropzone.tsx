@@ -45,6 +45,10 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const SIN_ASIGNAR = "__sin_asignar__";
 const NUEVO_GRUPO = "__nuevo_grupo__";
 
+// Debe coincidir con MAX_CARACTERES_FICHA del backend: una ficha ocupa 1-3
+// páginas; textos mucho más largos son libros digitalizados, no fichas.
+const MAX_CARACTERES_FICHA = 40_000;
+
 type TipoContenido = "texto" | "multimedia";
 
 interface ArchivoProcesado {
@@ -140,6 +144,20 @@ export function FichaDropzone() {
       }
       try {
         const texto = await fileToText(entrada.file);
+        if (texto.length > MAX_CARACTERES_FICHA) {
+          setArchivos((prev) =>
+            prev.map((a) =>
+              a.id === entrada.id
+                ? {
+                    ...a,
+                    status: "error" as const,
+                    error: `El documento tiene ${texto.length.toLocaleString()} caracteres: es demasiado largo para ser una ficha (parece un libro completo). Sube el documento de la ficha (1-3 páginas); el libro puede ir como multimedia.`,
+                  }
+                : a
+            )
+          );
+          return;
+        }
         setArchivos((prev) =>
           prev.map((a) => (a.id === entrada.id ? { ...a, texto, status: "listo" as const } : a))
         );
@@ -217,39 +235,55 @@ export function FichaDropzone() {
       });
     }
 
-    // 2. Archivos sueltos: detectar entidad (autor/mito/revista) y agrupar por similitud.
-    const items: ItemAgrupable[] = await Promise.all(
-      textoSueltos.map(async (archivo) => {
-        try {
-          const res = await fetch(`${API_URL}/api/detectar-entidad`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ texto: archivo.texto, modelo }),
-          });
-          if (!res.ok) return { id: archivo.id, clave: null };
-          const data = await res.json();
-          return { id: archivo.id, clave: data.clave as string | null };
-        } catch {
-          return { id: archivo.id, clave: null };
-        }
-      })
-    );
-
-    const clusters = agruparPorClave(items);
-    for (const cluster of clusters) {
-      const archivosCluster = cluster.ids
-        .map((id) => textoSueltos.find((a) => a.id === id))
-        .filter((a): a is ArchivoProcesado => Boolean(a));
-      if (archivosCluster.length === 0) continue;
+    // 2. Archivos sueltos.
+    //    - Un solo archivo suelto: NO se analiza como agrupación (se trata como
+    //      su propia ficha directamente). Así un upload individual no pasa por la
+    //      detección de entidad ni se comporta "como una carpeta".
+    //    - Dos o más: se detecta la entidad (autor/mito/revista) y se agrupan por
+    //      similitud, para proponer juntar los que probablemente son la misma ficha.
+    if (textoSueltos.length === 1) {
+      const unico = textoSueltos[0];
       nuevosGrupos.push({
         id: generarId("grupo"),
-        nombre: cluster.claveRepresentativa.startsWith("arch-")
-          ? archivosCluster[0].file.name
-          : cluster.claveRepresentativa,
-        origen: archivosCluster.length > 1 ? "propuesto" : "manual",
-        archivoIds: archivosCluster.map((a) => a.id),
+        nombre: unico.file.name,
+        origen: "manual",
+        archivoIds: [unico.id],
         multimediaIds: [],
       });
+    } else if (textoSueltos.length >= 2) {
+      const items: ItemAgrupable[] = await Promise.all(
+        textoSueltos.map(async (archivo) => {
+          try {
+            const res = await fetch(`${API_URL}/api/detectar-entidad`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ texto: archivo.texto, modelo }),
+            });
+            if (!res.ok) return { id: archivo.id, clave: null };
+            const data = await res.json();
+            return { id: archivo.id, clave: data.clave as string | null };
+          } catch {
+            return { id: archivo.id, clave: null };
+          }
+        })
+      );
+
+      const clusters = agruparPorClave(items);
+      for (const cluster of clusters) {
+        const archivosCluster = cluster.ids
+          .map((id) => textoSueltos.find((a) => a.id === id))
+          .filter((a): a is ArchivoProcesado => Boolean(a));
+        if (archivosCluster.length === 0) continue;
+        nuevosGrupos.push({
+          id: generarId("grupo"),
+          nombre: cluster.claveRepresentativa.startsWith("arch-")
+            ? archivosCluster[0].file.name
+            : cluster.claveRepresentativa,
+          origen: archivosCluster.length > 1 ? "propuesto" : "manual",
+          archivoIds: archivosCluster.map((a) => a.id),
+          multimediaIds: [],
+        });
+      }
     }
 
     // 3. Multimedia: si viene de una carpeta con grupo de texto, se adjunta ahí.

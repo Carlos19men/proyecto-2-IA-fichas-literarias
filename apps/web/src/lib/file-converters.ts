@@ -58,11 +58,9 @@ export async function fileToText(file: File): Promise<string> {
       return file.text();
 
     case ".pdf":
-      return extractPdfText(file);
-
     case ".docx":
     case ".doc":
-      return extractWordText(file);
+      return extractTextViaBackend(file);
 
     case ".jpg":
     case ".png":
@@ -79,14 +77,26 @@ export async function fileToText(file: File): Promise<string> {
   }
 }
 
-async function extractWordText(file: File): Promise<string> {
+/**
+ * Convierte .docx/.doc/.pdf a texto usando el backend, que tiene extractores
+ * de calidad (mammoth para Word, PyMuPDF para PDF) y detecta cuando un PDF no
+ * tiene capa de texto (escaneado) para devolver un mensaje claro.
+ */
+async function extractTextViaBackend(file: File): Promise<string> {
   const formData = new FormData();
   formData.append("archivo", file);
 
-  const res = await fetch(`${API_URL}/api/extraer-texto-doc`, {
-    method: "POST",
-    body: formData,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}/api/extraer-texto-doc`, {
+      method: "POST",
+      body: formData,
+    });
+  } catch {
+    throw new Error(
+      "No se pudo conectar con el backend para leer el archivo. Verifica que el servidor esté encendido."
+    );
+  }
 
   if (!res.ok) {
     let detalle = `HTTP ${res.status}`;
@@ -101,38 +111,4 @@ async function extractWordText(file: File): Promise<string> {
 
   const data = await res.json();
   return data.texto ?? "";
-}
-
-async function extractPdfText(file: File): Promise<string> {
-  const arrayBuffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
-
-  const textParts: string[] = [];
-  const decoder = new TextDecoder("utf-8", { fatal: false });
-  const raw = decoder.decode(bytes);
-
-  const streamMatches = raw.match(/stream\n([\s\S]*?)endstream/g);
-  if (streamMatches) {
-    for (const match of streamMatches) {
-      const content = match.replace(/^stream\n/, "").replace(/endstream$/, "");
-      const textMatches = content.match(/\(([^)]*)\)/g);
-      if (textMatches) {
-        for (const t of textMatches) {
-          textParts.push(t.slice(1, -1));
-        }
-      }
-    }
-  }
-
-  if (textParts.length > 0) {
-    return textParts.join(" ");
-  }
-
-  const fallback = raw.replace(/[^\x20-\x7E\xC0-\xFF\n]/g, " ").replace(/\s{3,}/g, "\n");
-  const lines = fallback.split("\n").filter((l) => l.trim().length > 20);
-  if (lines.length > 0) {
-    return lines.join("\n");
-  }
-
-  return `[PDF: ${file.name} — No se pudo extraer texto. Se requiere OCR para este archivo]`;
 }

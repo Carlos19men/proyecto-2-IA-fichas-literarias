@@ -50,12 +50,17 @@ def adjuntar_multimedia_carpeta(
     en el resto, a `autor.multimedia`.
     """
     es_revista = es_resultado_ficha_revista(ficha)
+    tiene_autor = ficha.autor is not None
     destinos_multimedia = []
     enlaces_existentes: set[str] = set()
 
     if es_revista and ficha.revistas:
         destinos_multimedia.append(ficha.revistas[0].multimedia)
-    destinos_multimedia.append(ficha.autor.multimedia)
+    if tiene_autor:
+        destinos_multimedia.append(ficha.autor.multimedia)
+    elif ficha.mitos_leyendas:
+        # Ficha de mito/leyenda sin autor: la multimedia va al primer mito.
+        destinos_multimedia.append(ficha.mitos_leyendas[0].multimedia)
 
     for lista in destinos_multimedia:
         enlaces_existentes.update(m.enlace for m in lista)
@@ -66,8 +71,10 @@ def adjuntar_multimedia_carpeta(
         item = Multimedia(enlace=ruta, tipo=tipo_valor, restriccion=restriccion_defecto)
         if es_revista and ficha.revistas:
             ficha.revistas[0].multimedia.append(item)
-        else:
+        elif tiene_autor:
             ficha.autor.multimedia.append(item)
+        elif ficha.mitos_leyendas:
+            ficha.mitos_leyendas[0].multimedia.append(item)
         enlaces_existentes.add(ruta)
 
     for tipo_clave, tipo_valor in [("imagen", "imagen"), ("audio", "audio"), ("video", "video")]:
@@ -143,10 +150,10 @@ def procesar_carpeta(
         ficha: FichaLiterariaSchema = extraer_json_de_ficha(texto)
         ficha.chunks = [ChunkSchema(**chunk) for chunk in ficha_chunks]
 
-        # Normalizaciones: asegurar nombre_completo
+        # Normalizaciones: asegurar nombre_completo (solo si la ficha tiene autor)
         try:
             autor = ficha.autor
-            if not getattr(autor, "nombre_completo", None):
+            if autor is not None and not getattr(autor, "nombre_completo", None):
                 n = getattr(autor, "nombres", None)
                 a = getattr(autor, "apellidos", None)
                 if n and a:
@@ -154,9 +161,9 @@ def procesar_carpeta(
         except Exception:
             pass
 
-        # Mapear revistas a obras solo si no hay revistas como entidad principal ni obras propias
+        # Mapear revistas a obras solo si hay autor y no hay revistas como entidad principal ni obras propias
         try:
-            if not getattr(ficha.autor, "obras", None) and not getattr(ficha, "revistas", None):
+            if ficha.autor is not None and not getattr(ficha.autor, "obras", None) and not getattr(ficha, "revistas", None):
                 obras_mapeadas = []
                 for source_name in ("revistas",):
                     items = getattr(ficha, source_name, None)
@@ -198,10 +205,13 @@ def procesar_carpeta(
         except Exception:
             removed = {"obras": [], "criticas": []}
 
-        print(f"   → Autor detectado: {ficha.autor.nombres} {ficha.autor.apellidos}")
-        if ficha.revistas and ficha.autor.nombres == "desconocido":
-            print(f"   → Revista detectada: {ficha.revistas[0].titulo}")
-        print(f"   → Obras (verificadas): {len(ficha.autor.obras)} | Críticas (verificadas): {len(ficha.autor.criticas)}")
+        if ficha.autor is not None:
+            print(f"   → Autor detectado: {ficha.autor.nombres} {ficha.autor.apellidos}")
+            if ficha.revistas and ficha.autor.nombres == "desconocido":
+                print(f"   → Revista detectada: {ficha.revistas[0].titulo}")
+            print(f"   → Obras (verificadas): {len(ficha.autor.obras)} | Críticas (verificadas): {len(ficha.autor.criticas)}")
+        else:
+            print(f"   → Ficha sin autor | Mitos/Leyendas: {len(ficha.mitos_leyendas)} | Revistas: {len(ficha.revistas)}")
         if ficha.revistas:
             print(f"   → Revistas: {len(ficha.revistas)}")
         print(f"   → Chunks generados: {len(ficha.chunks)}")
@@ -212,8 +222,10 @@ def procesar_carpeta(
         if es_resultado_ficha_revista(ficha) and ficha.revistas:
             total_mm = len(ficha.revistas[0].multimedia)
             print(f"   → Multimedia total en revista: {total_mm} elemento(s)")
-        else:
+        elif ficha.autor is not None:
             print(f"   → Multimedia total en autor: {len(ficha.autor.multimedia)} elemento(s)")
+        else:
+            print(f"   → Multimedia total en mito/leyenda: {len(ficha.mitos_leyendas[0].multimedia) if ficha.mitos_leyendas else 0} elemento(s)")
 
         # Paso 4 — Embeddings
         if generar_embeddings:

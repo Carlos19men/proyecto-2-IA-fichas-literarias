@@ -77,47 +77,57 @@ class FichaUploader:
 
         try:
             with self.db.driver.session() as session:
-                print(f"\n[uploader] Iniciando carga del grafo para el autor: {ficha.autor.nombres} {ficha.autor.apellidos}")
-                
-                # 1. Cargar Autor
-                autor_id = self._subir_autor(session, ficha.autor)
-                print(f"   [uploader] Autor subido: {ficha.autor.nombres} {ficha.autor.apellidos} (ID: {autor_id})")
+                if ficha.autor is None:
+                    print("[uploader] Ficha sin autor (p. ej. mito/leyenda): subiendo solo mitos/leyendas.")
+                    autor_id = None
+                else:
+                    print(f"\n[uploader] Iniciando carga del grafo para el autor: {ficha.autor.nombres} {ficha.autor.apellidos}")
 
-                # 2. Cargar Obras escritas por el Autor
-                obras_ids = []
-                for obra in ficha.autor.obras:
-                    obra_id = self._subir_obra(session, autor_id, obra)
-                    obras_ids.append(obra_id)
-                print(f"   [uploader] {len(obras_ids)} Obras insertadas/actualizadas y enlazadas.")
+                    # 1. Cargar Autor
+                    autor_id = self._subir_autor(session, ficha.autor)
+                    print(f"   [uploader] Autor subido: {ficha.autor.nombres} {ficha.autor.apellidos} (ID: {autor_id})")
 
-                # 3. Cargar Críticas literarias
-                criticas_ids = []
-                for critica in ficha.autor.criticas:
-                    critica_id = self._subir_critica(session, autor_id, obras_ids, critica)
-                    criticas_ids.append(critica_id)
-                print(f"   [uploader] {len(criticas_ids)} Criticas asociadas e indexadas semanticamente.")
+                    # 2. Cargar Obras escritas por el Autor
+                    obras_ids = []
+                    for obra in ficha.autor.obras:
+                        obra_id = self._subir_obra(session, autor_id, obra)
+                        obras_ids.append(obra_id)
+                    print(f"   [uploader] {len(obras_ids)} Obras insertadas/actualizadas y enlazadas.")
 
-                # 4. Cargar Agrupaciones literarias
-                for agrupacion in ficha.agrupaciones:
-                    agrupacion_id = self._subir_agrupacion(session, autor_id, agrupacion)
-                    print(f"   [uploader] Agrupacion cargada: {agrupacion.nombre} (ID: {agrupacion_id})")
+                    # 3. Cargar Críticas literarias
+                    criticas_ids = []
+                    for critica in ficha.autor.criticas:
+                        critica_id = self._subir_critica(session, autor_id, obras_ids, critica)
+                        criticas_ids.append(critica_id)
+                    print(f"   [uploader] {len(criticas_ids)} Criticas asociadas e indexadas semanticamente.")
 
-                # 5. Cargar Revistas
-                for revista in ficha.revistas:
-                    revista_id = self._subir_revista(session, autor_id, obras_ids, revista)
-                    print(f"   [uploader] Revista cargada: {revista.titulo} (ID: {revista_id})")
+                    # 4. Cargar Agrupaciones literarias
+                    for agrupacion in ficha.agrupaciones:
+                        agrupacion_id = self._subir_agrupacion(session, autor_id, agrupacion)
+                        print(f"   [uploader] Agrupacion cargada: {agrupacion.nombre} (ID: {agrupacion_id})")
 
-                # 6. Cargar Antologías
-                for antologia in ficha.antologias:
-                    antologia_id = self._subir_antologia(session, autor_id, obras_ids, antologia)
-                    print(f"   [uploader] Antologia cargada: {antologia.titulo} (ID: {antologia_id})")
+                    # 5. Cargar Revistas
+                    for revista in ficha.revistas:
+                        revista_id = self._subir_revista(session, autor_id, obras_ids, revista)
+                        print(f"   [uploader] Revista cargada: {revista.titulo} (ID: {revista_id})")
+
+                    # 6. Cargar Antologías
+                    for antologia in ficha.antologias:
+                        antologia_id = self._subir_antologia(session, autor_id, obras_ids, antologia)
+                        print(f"   [uploader] Antologia cargada: {antologia.titulo} (ID: {antologia_id})")
 
                 # 7. Cargar Mitos y Leyendas relacionados
-                for mito in ficha.mitos_leyendas:
-                    mito_id = self._subir_mito_leyenda(session, autor_id, mito)
-                    print(f"   [uploader] Mito/Leyenda cargado: {mito.titulo} (ID: {mito_id})")
+                if autor_id is None:
+                    print("[uploader] Ficha sin autor: mitos/leyendas no se suben por este uploader legacy (usar insertor.insertar_ficha).")
+                else:
+                    for mito in ficha.mitos_leyendas:
+                        mito_id = self._subir_mito_leyenda(session, autor_id, mito)
+                        print(f"   [uploader] Mito/Leyenda cargado: {mito.titulo} (ID: {mito_id})")
 
-                print(f"[uploader] Ingesta de la ficha para '{ficha.autor.nombres} {ficha.autor.apellidos}' completada exitosamente.")
+                if ficha.autor is not None:
+                    print(f"[uploader] Ingesta de la ficha para '{ficha.autor.nombres} {ficha.autor.apellidos}' completada exitosamente.")
+                else:
+                    print(f"[uploader] Ingesta de la ficha (sin autor) completada exitosamente.")
                 return True
 
         except Exception as e:

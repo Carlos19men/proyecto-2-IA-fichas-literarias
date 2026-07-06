@@ -152,6 +152,18 @@ def debug_search(q: str = "Ramon Isidro"):
     }
 
 
+# Una ficha real ocupa 1-3 páginas (2-10k caracteres). Textos mucho más largos
+# (libros digitalizados, OCR de cientos de páginas) no son fichas y el LLM local
+# no puede procesarlos: se rechazan con un mensaje claro.
+MAX_CARACTERES_FICHA = 40_000
+
+MENSAJE_TEXTO_MUY_LARGO = (
+    "El documento tiene {n} caracteres: es demasiado largo para ser una ficha "
+    "(parece un libro u obra completa digitalizada). Este flujo extrae fichas de 1-3 páginas. "
+    "Sube el documento de la ficha; el libro puede adjuntarse como multimedia (PDF) del grupo."
+)
+
+
 class GenerarFichaRequest(BaseModel):
     texto: str
     modelo: str = "llama3"
@@ -173,7 +185,9 @@ def extraer_ficha_desde_texto(texto: str, modelo: str = "llama3", nombre_autor: 
     ficha = extraer_json_de_ficha(texto, modelo=modelo)
     ficha = complementar_desde_markdown(ficha, texto)
 
-    if nombre_autor and (not ficha.autor.nombres or ficha.autor.nombres.lower() in ("desconocido", "")):
+    if nombre_autor and ficha.autor is not None and (
+        not ficha.autor.nombres or ficha.autor.nombres.lower() in ("desconocido", "")
+    ):
         partes = nombre_autor.strip().split(maxsplit=1)
         ficha.autor.nombres = partes[0]
         ficha.autor.apellidos = partes[1] if len(partes) > 1 else ""
@@ -184,16 +198,39 @@ def extraer_ficha_desde_texto(texto: str, modelo: str = "llama3", nombre_autor: 
 
 def extraer_texto_de_documento(nombre: str, contenido: bytes) -> str:
     """
-    Extrae texto plano de un documento Word.
+    Extrae texto plano de un documento (Word o PDF).
 
     - .docx: usa mammoth.extract_raw_text (no requiere pandoc).
     - .doc (binario legado): intenta pypandoc; suele requerir LibreOffice/antiword,
       por lo que puede no estar disponible en todos los entornos.
+    - .pdf: usa PyMuPDF (fitz). Si el PDF no tiene capa de texto (escaneado o
+      basado en imágenes) devuelve un error claro en vez de texto basura.
     """
     import io
     import os
 
     ext = os.path.splitext(nombre)[1].lower()
+
+    if ext == ".pdf":
+        try:
+            import fitz  # PyMuPDF
+        except ImportError:
+            raise HTTPException(status_code=500, detail="Falta la dependencia 'PyMuPDF' para leer PDF.")
+        try:
+            doc = fitz.open(stream=contenido, filetype="pdf")
+            partes = [pagina.get_text() for pagina in doc]
+            doc.close()
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"No se pudo leer el PDF: {e}")
+        texto = "\n".join(partes).strip()
+        if not texto:
+            raise HTTPException(
+                status_code=422,
+                detail="El PDF no contiene texto extraíble: parece escaneado o basado en imágenes. "
+                       "Para este tipo de archivo se necesita OCR (pendiente para PRO-22). "
+                       "Usa un PDF con texto real, o el .docx original de la ficha.",
+            )
+        return texto
 
     if ext == ".docx":
         try:
@@ -248,8 +285,8 @@ def extraer_texto_de_documento(nombre: str, contenido: bytes) -> str:
 @app.post("/api/extraer-texto-doc")
 async def extraer_texto_doc(archivo: UploadFile = File(...)):
     """
-    Recibe un documento Word (.docx/.doc) y devuelve su texto plano.
-    El frontend usa este endpoint para convertir Word antes de generar la ficha.
+    Recibe un documento (.docx/.doc/.pdf) y devuelve su texto plano.
+    El frontend usa este endpoint para convertir el archivo antes de generar la ficha.
     """
     contenido = await archivo.read()
     texto = extraer_texto_de_documento(archivo.filename or "documento.docx", contenido)
@@ -264,6 +301,11 @@ def generar_ficha(request: GenerarFichaRequest):
     Soporta selección de modelo (llama3, llama3:8b, etc) y un nombre de
     autor opcional para fichas donde el LLM no logre identificarlo.
     """
+    if len(request.texto) > MAX_CARACTERES_FICHA:
+        raise HTTPException(
+            status_code=422,
+            detail=MENSAJE_TEXTO_MUY_LARGO.format(n=len(request.texto)),
+        )
     return extraer_ficha_desde_texto(request.texto, request.modelo, request.nombre_autor)
 
 
@@ -305,6 +347,23 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
     fichas_con_origen = []
     archivos_fallidos: list[dict[str, str]] = []
     for archivo in request.archivos:
+        if len((archivo.texto or "").strip()) < 20:
+            archivos_fallidos.append(
+                {
+                    "archivo": archivo.nombre,
+                    "error": "El archivo no tiene texto suficiente para extraer una ficha "
+                    "(puede ser un PDF escaneado o un documento vacío).",
+                }
+            )
+            continue
+        if len(archivo.texto) > MAX_CARACTERES_FICHA:
+            archivos_fallidos.append(
+                {
+                    "archivo": archivo.nombre,
+                    "error": MENSAJE_TEXTO_MUY_LARGO.format(n=len(archivo.texto)),
+                }
+            )
+            continue
         try:
             ficha = extraer_json_de_ficha(archivo.texto, modelo=request.modelo)
             ficha = complementar_desde_markdown(ficha, archivo.texto)
@@ -321,7 +380,7 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
     resultado = fusionar_fichas(fichas_con_origen)
     resultado.archivos_fallidos = archivos_fallidos
 
-    if request.nombre_autor and (
+    if request.nombre_autor and resultado.ficha.autor is not None and (
         not resultado.ficha.autor.nombres or resultado.ficha.autor.nombres.lower() in ("desconocido", "")
     ):
         partes = request.nombre_autor.strip().split(maxsplit=1)
@@ -409,6 +468,7 @@ def detectar_entidad(request: DetectarEntidadRequest):
         )
         respuesta = (prompt | llm).invoke({"texto": fragmento})
         clave = (respuesta.content if hasattr(respuesta, "content") else str(respuesta)).strip()
+        clave = clave.strip(" .\"'\n\t")
         if not clave or clave.lower() == "desconocido":
             return DetectarEntidadResponse(tipo="desconocido", clave=None)
         return DetectarEntidadResponse(tipo="autor", clave=clave)
@@ -451,7 +511,7 @@ def guardar_ficha(request: GuardarFichaRequest):
     return {
         "status": "ok",
         "fichaId": ficha_id,
-        "autor": f"{ficha_obj.autor.nombres} {ficha_obj.autor.apellidos}".strip(),
+        "autor": (f"{ficha_obj.autor.nombres} {ficha_obj.autor.apellidos}".strip() if ficha_obj.autor is not None else None),
     }
 
 

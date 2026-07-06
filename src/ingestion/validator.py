@@ -27,6 +27,11 @@ def validate_ficha_evidence(ficha: FichaLiterariaSchema) -> Tuple[FichaLiteraria
     corpus = _text_corpus_from_chunks(ficha.chunks)
     removed = {"obras": [], "criticas": []}
 
+    # Fichas sin autor (p. ej. mitos/leyendas): no hay obras/críticas de autor
+    # que validar; devolvemos sin cambios.
+    if ficha.autor is None:
+        return ficha, removed
+
     # Validar obras
     obras_final = []
     for obra in ficha.autor.obras:

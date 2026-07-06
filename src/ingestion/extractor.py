@@ -179,8 +179,16 @@ def normalizar_json_antes_de_pydantic(data: dict) -> dict:
 
     autor = data.get("autor")
     if not isinstance(autor, dict):
-        autor = {}
-        data["autor"] = autor
+        # No forzamos un autor vacío en fichas que no tienen autor biográfico
+        # (p. ej. mitos/leyendas). Antes se inyectaba un placeholder que luego
+        # se rellenaba como "nombres=desconocido / apellidos=desconocido",
+        # generando un nodo Autor falso en Neo4j.
+        if data.get("mitos_leyendas"):
+            data.pop("autor", None)
+            autor = None
+        else:
+            autor = {}
+            data["autor"] = autor
 
     if isinstance(autor, dict):
         # Mover posibles campos de autor que el LLM haya puesto erróneamente en la raíz
@@ -536,6 +544,10 @@ def _extraccion_insuficiente(ficha: FichaLiterariaSchema) -> bool:
     if ficha.revistas or ficha.agrupaciones or ficha.antologias:
         return False
     autor = ficha.autor
+    if autor is None:
+        # Ficha sin autor (mito/leyenda): ya validamos que no hay mitos_leyendas
+        # con título arriba, y no hay revistas/agrupaciones/antologías.
+        return True
     sin_autor = (
         getattr(autor, "nombres", "") == "desconocido"
         and getattr(autor, "apellidos", "") == "desconocido"
@@ -554,6 +566,8 @@ def _completar_campos_autor(ficha: FichaLiterariaSchema, texto: str) -> FichaLit
         return ficha
 
     autor = ficha.autor
+    if autor is None:
+        return ficha
     perfil = extraer_perfil_literario(texto)
 
     if perfil.get("genero_principal") and (
@@ -781,6 +795,11 @@ INSTRUCCIONES ESPECIALES para campos críticos:
             fallback = _aplicar_parser_mitos(texto_ficha)
             if fallback:
                 return _finalizar_ficha(fallback, texto_ficha)
+        # Fichas de mito/leyenda: descartar cualquier autor inventado por el LLM.
+        # La entidad principal es el mito; un autor placeholder genera un nodo
+        # Autor falso en Neo4j.
+        if es_ficha_mitos(texto_ficha) and resultado.mitos_leyendas:
+            resultado.autor = None
         return _finalizar_ficha(resultado, texto_ficha)
     except Exception as e:
         print(f"⚠️  Fallo la extracción estructurada nativa con json_mode: {e}")
