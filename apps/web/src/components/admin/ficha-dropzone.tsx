@@ -808,12 +808,15 @@ export function FichaDropzone() {
           dragOver ? "border-primary bg-primary/5 scale-[1.01]" : "border-border hover:border-primary/50"
         }`}
       >
+        {/* stopPropagation: el click() programático sobre el input burbujea al div
+            contenedor (que también abre el selector), causando doble diálogo. */}
         <input
           ref={inputRef}
           type="file"
           multiple
           accept={getSupportedExtensions().join(",")}
           onChange={handleFileInput}
+          onClick={(e) => e.stopPropagation()}
           className="hidden"
         />
         <input
@@ -821,6 +824,7 @@ export function FichaDropzone() {
           type="file"
           multiple
           onChange={handleFileInput}
+          onClick={(e) => e.stopPropagation()}
           className="hidden"
           {...({ webkitdirectory: "true", directory: "true" } as Record<string, string>)}
         />
