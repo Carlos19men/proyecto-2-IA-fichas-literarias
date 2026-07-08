@@ -248,7 +248,7 @@ def _upsert_multimedia(session: Session, media: Multimedia, label_padre: str, ma
     session.run(
         f"""
         MERGE (m:Multimedia {{enlace: $enlace}})
-        ON CREATE SET m += $props, m.fichaId = $fichaId
+        ON CREATE SET m += $props, m.fichaId = $mediaFichaId
         ON MATCH  SET m += $props
         WITH m
         MATCH (n:{label_padre}) WHERE {condicion}
@@ -256,7 +256,7 @@ def _upsert_multimedia(session: Session, media: Multimedia, label_padre: str, ma
         """,
         enlace=media.enlace,
         props=props,
-        fichaId=media_id,
+        mediaFichaId=media_id,
         **match_padre,
     )
 
@@ -513,7 +513,7 @@ def _upsert_chunk(session: Session, chunk: ChunkSchema, autor_id: str) -> str:
         "source_file": chunk.source_file,
         "order": chunk.order,
         "texto": chunk.texto,
-        "metadata": chunk.metadata,
+        "metadata": json.dumps(chunk.metadata, ensure_ascii=False) if chunk.metadata is not None else None,
         "embedding": chunk.embedding,
     })
 
@@ -545,7 +545,7 @@ def _upsert_chunk_sin_autor(
         "source_file": chunk.source_file,
         "order": chunk.order,
         "texto": chunk.texto,
-        "metadata": chunk.metadata,
+        "metadata": json.dumps(chunk.metadata, ensure_ascii=False) if chunk.metadata is not None else None,
         "embedding": chunk.embedding,
     })
 
