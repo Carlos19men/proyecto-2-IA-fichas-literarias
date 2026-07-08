@@ -412,8 +412,8 @@ async def preparar_lote(archivos: List[UploadFile] = File(...)):
             sugerencia = (
                 f"El documento tiene {n_chars:,} caracteres "
                 f"(límite por ficha: {MAX_CARACTERES_FICHA:,}). "
-                "Parece un libro o documento muy extenso; "
-                "se adjuntará como multimedia si lo incluyes en un grupo."
+                "No se usará completo para generar la ficha con IA, pero sí se "
+                "adjuntará como PDF y su texto completo se indexará para búsqueda."
             )
 
         # Detectar tipo con los parsers determinísticos (sin LLM, instantáneo)
@@ -435,9 +435,11 @@ async def preparar_lote(archivos: List[UploadFile] = File(...)):
                 n = f"{a.get('nombres', '')} {a.get('apellidos', '')}".strip()
                 clave = n or None
 
-        # Chunkear solo si el texto cabe en una ficha (estado listo)
+        # Si hay texto extraíble, siempre se chunkea para indexación y búsqueda.
+        # El estado `demasiado_largo` solo impide mandar el documento completo al
+        # LLM para generar ficha, no perder su texto para embeddings.
         chunks: list = []
-        if estado == "listo":
+        if estado != "escaneado":
             chunks = chunk_text(texto, nombre)
 
         archivo_id = _lote_guardar(nombre, texto, chunks, tipo, clave, estado)
@@ -539,8 +541,8 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
             nombre = entry["nombre"]
             estado = entry["estado"]
 
-            # Archivos demasiado largos o escaneados se derivan a multimedia
-            if estado in ("demasiado_largo", "escaneado"):
+            # PDFs escaneados: solo multimedia (sin texto indexable).
+            if estado == "escaneado":
                 multimedia_auto.append({
                     "nombre": nombre,
                     "tipo": tipo_multimedia_por_extension(nombre),
@@ -555,6 +557,16 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
                     "archivo": nombre,
                     "error": "El archivo no tiene texto suficiente para extraer una ficha.",
                 })
+                continue
+
+            # Documentos demasiado largos: no se usan completos para extraer la ficha
+            # con LLM, pero sí aportan chunks para búsqueda y se adjuntan como PDF.
+            if estado == "demasiado_largo":
+                multimedia_auto.append({
+                    "nombre": nombre,
+                    "tipo": tipo_multimedia_por_extension(nombre),
+                })
+                todos_chunks.extend(chunks)
                 continue
 
             try:

@@ -331,8 +331,8 @@ def _upsert_agrupacion(session: Session, ag: AgrupacionSchema, autor_id: str) ->
     return agrupacion_id
 
 
-def _upsert_revista(session: Session, revista: RevistaSchema, autor_id: str, obras_ids: List[str]) -> str:
-    """Inserta una Revista y la relaciona con el Autor."""
+def _upsert_revista(session: Session, revista: RevistaSchema, autor_id: Optional[str], obras_ids: List[str]) -> str:
+    """Inserta una Revista y, si existe autor_id, la relaciona con el Autor."""
     revista_id = generar_id("REVISTA", revista.titulo)
 
     props = _limpiar({
@@ -346,20 +346,32 @@ def _upsert_revista(session: Session, revista: RevistaSchema, autor_id: str, obr
         **_lugar_a_props(revista.lugar_publicacion, "lugar_publicacion"),
     })
 
-    session.run(
-        """
-        MATCH (a:Autor {fichaId: $autorId})
-        MERGE (r:Revista {titulo: $titulo})
-        ON CREATE SET r += $props, r.fichaId = $fichaId
-        ON MATCH  SET r += $props
-        WITH a, r
-        MERGE (a)-[:PARTICIPO_EN]->(r)
-        """,
-        autorId=autor_id,
-        titulo=revista.titulo,
-        props=props,
-        fichaId=revista_id,
-    )
+    if autor_id:
+        session.run(
+            """
+            MATCH (a:Autor {fichaId: $autorId})
+            MERGE (r:Revista {titulo: $titulo})
+            ON CREATE SET r += $props, r.fichaId = $fichaId
+            ON MATCH  SET r += $props
+            WITH a, r
+            MERGE (a)-[:PARTICIPO_EN]->(r)
+            """,
+            autorId=autor_id,
+            titulo=revista.titulo,
+            props=props,
+            fichaId=revista_id,
+        )
+    else:
+        session.run(
+            """
+            MERGE (r:Revista {titulo: $titulo})
+            ON CREATE SET r += $props, r.fichaId = $fichaId
+            ON MATCH  SET r += $props
+            """,
+            titulo=revista.titulo,
+            props=props,
+            fichaId=revista_id,
+        )
 
     # Creadores
     for creador in revista.creadores:
@@ -612,9 +624,19 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
                 _upsert_multimedia(session, media, "Antologia", {"titulo": antologia.titulo})
     else:
         obras_ids = []
-        print("   📌 Ficha sin autor (p. ej. mito/leyenda): insertando entidad principal sin nodo Autor.")
+        print("   📌 Ficha sin autor: insertando entidad principal sin nodo Autor.")
 
-    # 10. Mitos y Leyendas (pueden existir con o sin autor)
+    # 10. Revistas como entidad principal cuando no hay autor
+    primer_revista_id: Optional[str] = None
+    if autor is None:
+        for revista in ficha.revistas:
+            revista_id = _upsert_revista(session, revista, autor_id, obras_ids)
+            if primer_revista_id is None:
+                primer_revista_id = revista_id
+            for media in revista.multimedia:
+                _upsert_multimedia(session, media, "Revista", {"titulo": revista.titulo})
+
+    # 11. Mitos y Leyendas (pueden existir con o sin autor)
     primer_mito_id: Optional[str] = None
     for mito in ficha.mitos_leyendas:
         mito_id = _upsert_mito_leyenda(session, mito, autor_id)
@@ -623,13 +645,20 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
         for media in mito.multimedia:
             _upsert_multimedia(session, media, "MitoLeyenda", {"titulo": mito.titulo})
 
-    # 11. Chunks de fichas sin autor (vinculados al primer MitoLeyenda)
-    if autor is None and primer_mito_id and ficha.chunks:
-        for chunk in ficha.chunks:
-            _upsert_chunk_sin_autor(session, chunk, primer_mito_id, "MitoLeyenda")
+    # 12. Chunks de fichas sin autor: se cuelgan de la entidad principal disponible.
+    if autor is None and ficha.chunks:
+        if primer_mito_id:
+            for chunk in ficha.chunks:
+                _upsert_chunk_sin_autor(session, chunk, primer_mito_id, "MitoLeyenda")
+        elif primer_revista_id:
+            for chunk in ficha.chunks:
+                _upsert_chunk_sin_autor(session, chunk, primer_revista_id, "Revista")
 
     if autor is not None:
         print(f"   ✅ Ficha guardada: {autor.nombres} {autor.apellidos} | Obras: {len(autor.obras)} | Críticas: {len(autor.criticas)} | Chunks: {len(ficha.chunks)}")
         return autor_id
-    print(f"   ✅ Ficha guardada sin autor | Mitos/Leyendas: {len(ficha.mitos_leyendas)} | Chunks: {len(ficha.chunks)}")
-    return primer_mito_id or ""
+    print(
+        f"   ✅ Ficha guardada sin autor | Revistas: {len(ficha.revistas)} | "
+        f"Mitos/Leyendas: {len(ficha.mitos_leyendas)} | Chunks: {len(ficha.chunks)}"
+    )
+    return primer_mito_id or primer_revista_id or ""

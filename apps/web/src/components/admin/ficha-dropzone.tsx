@@ -209,11 +209,24 @@ export function FichaDropzone() {
           if (r.estado === "error") {
             return { ...a, status: "error" as const, error: r.sugerencia || "Error al procesar el archivo." };
           }
-          if (r.estado === "demasiado_largo" || r.estado === "escaneado") {
-            // Degrade to multimedia with amber warning — no red error shown.
+          if (r.estado === "escaneado") {
+            // PDFs escaneados: no hay texto indexable, quedan como multimedia.
             return {
               ...a,
               tipo: "multimedia" as TipoContenido,
+              status: "listo" as const,
+              archivoId: r.archivo_id ?? undefined,
+              tipoDetectado: r.tipo_detectado as ArchivoProcesado["tipoDetectado"],
+              claveEntidad: r.clave_entidad,
+              sugerencia: r.sugerencia ?? undefined,
+            };
+          }
+          if (r.estado === "demasiado_largo") {
+            // PDFs largos con capa de texto: siguen siendo archivos textuales para
+            // enviar su archivoId al backend, pero muestran aviso ámbar porque su
+            // contenido no se usará completo para ficha sino para búsqueda.
+            return {
+              ...a,
               status: "listo" as const,
               archivoId: r.archivo_id ?? undefined,
               tipoDetectado: r.tipo_detectado as ArchivoProcesado["tipoDetectado"],
@@ -968,7 +981,7 @@ export function FichaDropzone() {
                   )}
                   {entry.sugerencia && (
                     <Badge variant="outline" className="text-[10px] shrink-0 text-amber-600 border-amber-400">
-                      multimedia
+                      {entry.tipo === "texto" ? "indexable" : "sin OCR"}
                     </Badge>
                   )}
                 </div>

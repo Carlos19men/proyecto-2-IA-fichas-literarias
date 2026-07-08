@@ -36,6 +36,11 @@ def chunk_text(texto: str, source_file: str, chunk_size: int = 1000, chunk_overl
         length_function=len,
     )
 
+    # Fallback importante: muchos PDFs/Word planos no traen encabezados Markdown.
+    # En ese caso `split_text()` devuelve vacío; no debemos perder el documento.
+    if not documentos_estructurados:
+        documentos_estructurados = [type("SimpleDoc", (), {"page_content": texto, "metadata": {}})()]
+
     chunks = []
     order = 1
 

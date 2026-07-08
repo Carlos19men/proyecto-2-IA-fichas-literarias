@@ -5,7 +5,7 @@ Verifica:
 1. Ficha de autor (.docx)   → tipo="autor", estado="listo"
 2. Ficha de mito (.docx)    → tipo="mito",  estado="listo"
 3. Ficha de revista (.docx) → tipo="revista", estado="listo"
-4. Libro PDF grande          → estado="demasiado_largo"
+4. Libro PDF grande          → estado="demasiado_largo" y `n_chunks > 0`
 
 Uso:
     python scripts/validar_preparar_lote.py
@@ -97,7 +97,7 @@ def main():
         archivo_id = res.get("archivo_id")
 
         if tipo_esperado == "demasiado_largo":
-            esperado_ok = estado == "demasiado_largo"
+            esperado_ok = estado == "demasiado_largo" and n_chunks > 0
         else:
             esperado_ok = estado == "listo" and tipo == tipo_esperado
 
@@ -106,7 +106,10 @@ def main():
         print(f"   estado={estado}  tipo={tipo}  clave={clave}")
         print(f"   n_chars={n_chars:,}  n_chunks={n_chunks}  archivo_id={archivo_id is not None}")
         if not esperado_ok:
-            print(f"   ESPERADO: estado=listo, tipo={tipo_esperado}")
+            if tipo_esperado == "demasiado_largo":
+                print("   ESPERADO: estado=demasiado_largo y n_chunks > 0")
+            else:
+                print(f"   ESPERADO: estado=listo, tipo={tipo_esperado}")
         print()
 
         if esperado_ok:
