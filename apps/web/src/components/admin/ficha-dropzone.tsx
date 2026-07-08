@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import { fileToText, getSupportedExtensions, isMediaFile, isSupported } from "@/lib/file-converters";
+import { getSupportedExtensions, isMediaFile, isSupported } from "@/lib/file-converters";
 import { archivosDesdeInput, carpetaDe, expandirDataTransferItems, type ArchivoConRuta } from "@/lib/file-tree";
 import { agruparPorClave, type ItemAgrupable } from "@/lib/entity-grouping";
 import { Button } from "@/components/ui/button";
@@ -42,14 +42,21 @@ const MODELOS = [
 ];
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const SIN_ASIGNAR = "__sin_asignar__";
 const NUEVO_GRUPO = "__nuevo_grupo__";
 
-// Debe coincidir con MAX_CARACTERES_FICHA del backend: una ficha ocupa 1-3
-// páginas; textos mucho más largos son libros digitalizados, no fichas.
-const MAX_CARACTERES_FICHA = 40_000;
-
 type TipoContenido = "texto" | "multimedia";
+
+/** Respuesta por archivo del endpoint /api/preparar-lote */
+interface BackendArchivoMetadata {
+  archivo_id: string | null;
+  nombre: string;
+  tipo_detectado: string;
+  clave_entidad: string | null;
+  n_caracteres: number;
+  n_chunks: number;
+  estado: "listo" | "demasiado_largo" | "escaneado" | "error";
+  sugerencia: string | null;
+}
 
 interface ArchivoProcesado {
   id: string;
@@ -57,9 +64,14 @@ interface ArchivoProcesado {
   rutaRelativa: string;
   carpeta: string | null;
   tipo: TipoContenido;
-  texto?: string;
   status: "procesando" | "listo" | "error";
   error?: string;
+  /** ID en el LoteStore del backend (solo archivos de texto procesados por el backend). */
+  archivoId?: string;
+  tipoDetectado?: "autor" | "mito" | "revista" | "desconocido";
+  claveEntidad?: string | null;
+  /** Aviso ámbar para archivos demasiado largos o escaneados que irán como multimedia. */
+  sugerencia?: string;
 }
 
 interface Grupo {
@@ -88,6 +100,26 @@ let contadorId = 0;
 function generarId(prefijo: string): string {
   contadorId += 1;
   return `${prefijo}-${Date.now()}-${contadorId}`;
+}
+
+const TIPO_LABELS: Record<string, string> = {
+  autor: "Autor",
+  mito: "Mito",
+  revista: "Revista",
+  desconocido: "Desconocido",
+};
+
+/** Devuelve el tipo predominante (sin contar "desconocido") entre los archivos de texto de un grupo. */
+function tipoPredominanteGrupo(archivoIds: string[], archivoPorId: Map<string, ArchivoProcesado>): string | undefined {
+  const tipos = archivoIds
+    .map((id) => archivoPorId.get(id)?.tipoDetectado)
+    .filter((t): t is string => Boolean(t) && t !== "desconocido");
+  if (tipos.length === 0) return undefined;
+  const counts = tipos.reduce<Record<string, number>>(
+    (acc, t) => ({ ...acc, [t]: (acc[t] || 0) + 1 }),
+    {}
+  );
+  return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0];
 }
 
 function iconoMultimedia(nombre: string) {
@@ -120,7 +152,7 @@ export function FichaDropzone() {
 
   // ─── Fase 1: carga de archivos/carpetas ────────────────────────────
 
-  const procesarEntradas = useCallback((entradas: ArchivoConRuta[]) => {
+  const procesarEntradas = useCallback(async (entradas: ArchivoConRuta[]) => {
     const validas = entradas.filter((e) => isSupported(e.file.name));
     if (validas.length === 0) return;
 
@@ -130,47 +162,87 @@ export function FichaDropzone() {
       rutaRelativa,
       carpeta: carpetaDe(rutaRelativa),
       tipo: isMediaFile(file.name) ? "multimedia" : "texto",
-      status: "procesando",
+      // Media files are immediately ready; text files wait for backend response.
+      status: isMediaFile(file.name) ? "listo" : "procesando",
     }));
 
     setArchivos((prev) => [...prev, ...nuevos]);
 
-    nuevos.forEach(async (entrada) => {
-      if (entrada.tipo === "multimedia") {
-        setArchivos((prev) =>
-          prev.map((a) => (a.id === entrada.id ? { ...a, status: "listo" as const } : a))
-        );
-        return;
-      }
-      try {
-        const texto = await fileToText(entrada.file);
-        if (texto.length > MAX_CARACTERES_FICHA) {
-          setArchivos((prev) =>
-            prev.map((a) =>
-              a.id === entrada.id
-                ? {
-                    ...a,
-                    status: "error" as const,
-                    error: `El documento tiene ${texto.length.toLocaleString()} caracteres: es demasiado largo para ser una ficha (parece un libro completo). Sube el documento de la ficha (1-3 páginas); el libro puede ir como multimedia.`,
-                  }
-                : a
-            )
-          );
-          return;
-        }
-        setArchivos((prev) =>
-          prev.map((a) => (a.id === entrada.id ? { ...a, texto, status: "listo" as const } : a))
-        );
-      } catch (err) {
+    // Media files need no backend processing.
+    const textoNuevos = nuevos.filter((n) => n.tipo === "texto");
+    if (textoNuevos.length === 0) return;
+
+    // Single batch request: extract + chunk + detect type — text never leaves backend.
+    try {
+      const formData = new FormData();
+      textoNuevos.forEach((entrada) => formData.append("archivos", entrada.file));
+
+      const res = await fetch(`${API_URL}/api/preparar-lote`, {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => `HTTP ${res.status}`);
         setArchivos((prev) =>
           prev.map((a) =>
-            a.id === entrada.id
-              ? { ...a, status: "error" as const, error: err instanceof Error ? err.message : String(err) }
+            textoNuevos.some((n) => n.id === a.id)
+              ? { ...a, status: "error" as const, error: `Error del servidor: ${errText.slice(0, 150)}` }
               : a
           )
         );
+        return;
       }
-    });
+
+      const data = await res.json();
+      const resultados: BackendArchivoMetadata[] = data.archivos;
+
+      setArchivos((prev) => {
+        // Results are returned in the same order files were appended to FormData.
+        const idxMap = new Map(textoNuevos.map((n, i) => [n.id, i]));
+        return prev.map((a) => {
+          const idx = idxMap.get(a.id);
+          if (idx === undefined) return a;
+          const r = resultados[idx];
+          if (!r) return { ...a, status: "error" as const, error: "Sin respuesta del servidor para este archivo." };
+
+          if (r.estado === "error") {
+            return { ...a, status: "error" as const, error: r.sugerencia || "Error al procesar el archivo." };
+          }
+          if (r.estado === "demasiado_largo" || r.estado === "escaneado") {
+            // Degrade to multimedia with amber warning — no red error shown.
+            return {
+              ...a,
+              tipo: "multimedia" as TipoContenido,
+              status: "listo" as const,
+              archivoId: r.archivo_id ?? undefined,
+              tipoDetectado: r.tipo_detectado as ArchivoProcesado["tipoDetectado"],
+              claveEntidad: r.clave_entidad,
+              sugerencia: r.sugerencia ?? undefined,
+            };
+          }
+          return {
+            ...a,
+            status: "listo" as const,
+            archivoId: r.archivo_id ?? undefined,
+            tipoDetectado: r.tipo_detectado as ArchivoProcesado["tipoDetectado"],
+            claveEntidad: r.clave_entidad,
+          };
+        });
+      });
+    } catch (err) {
+      setArchivos((prev) =>
+        prev.map((a) =>
+          textoNuevos.some((n) => n.id === a.id)
+            ? {
+                ...a,
+                status: "error" as const,
+                error: "No se pudo conectar con el backend. Verifica que el servidor esté encendido.",
+              }
+            : a
+        )
+      );
+    }
   }, []);
 
   const handleDrop = useCallback(
@@ -251,22 +323,11 @@ export function FichaDropzone() {
         multimediaIds: [],
       });
     } else if (textoSueltos.length >= 2) {
-      const items: ItemAgrupable[] = await Promise.all(
-        textoSueltos.map(async (archivo) => {
-          try {
-            const res = await fetch(`${API_URL}/api/detectar-entidad`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ texto: archivo.texto, modelo }),
-            });
-            if (!res.ok) return { id: archivo.id, clave: null };
-            const data = await res.json();
-            return { id: archivo.id, clave: data.clave as string | null };
-          } catch {
-            return { id: archivo.id, clave: null };
-          }
-        })
-      );
+      // Use metadata already stored by /api/preparar-lote (no extra API call needed).
+      const items: ItemAgrupable[] = textoSueltos.map((archivo) => ({
+        id: archivo.id,
+        clave: archivo.claveEntidad ?? null,
+      }));
 
       const clusters = agruparPorClave(items);
       for (const cluster of clusters) {
@@ -403,9 +464,10 @@ export function FichaDropzone() {
     const nuevosResultados: ResultadoFicha[] = [];
 
     for (const grupo of gruposValidos) {
+      // Text files: must have an archivoId (stored in the backend LoteStore).
       const archivosTexto = grupo.archivoIds
         .map((id) => archivoPorId.get(id))
-        .filter((a): a is ArchivoProcesado => Boolean(a && a.texto));
+        .filter((a): a is ArchivoProcesado => Boolean(a) && a.tipo === "texto" && Boolean(a.archivoId));
       const archivosMedia = grupo.multimediaIds
         .map((id) => archivoPorId.get(id))
         .filter((a): a is ArchivoProcesado => Boolean(a));
@@ -415,7 +477,7 @@ export function FichaDropzone() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            archivos: archivosTexto.map((a) => ({ nombre: a.file.name, texto: a.texto })),
+            archivo_ids: archivosTexto.map((a) => a.archivoId!),
             multimedia: archivosMedia.map((a) => ({ nombre: a.file.name })),
             modelo,
             nombre_autor: gruposValidos.length === 1 && nombreAutor.trim() ? nombreAutor.trim() : undefined,
@@ -635,7 +697,7 @@ export function FichaDropzone() {
         <div className="space-y-4">
           {grupos.map((grupo) => (
             <div key={grupo.id} className="rounded-lg border border-border p-4 space-y-3">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <Input
                   value={grupo.nombre}
                   onChange={(e) => renombrarGrupo(grupo.id, e.target.value)}
@@ -644,6 +706,14 @@ export function FichaDropzone() {
                 <Badge variant={grupo.origen === "carpeta" ? "default" : "secondary"}>
                   {grupo.origen === "carpeta" ? "Carpeta" : grupo.origen === "propuesto" ? "Detectado" : "Individual"}
                 </Badge>
+                {(() => {
+                  const tipo = tipoPredominanteGrupo(grupo.archivoIds, archivoPorId);
+                  return tipo ? (
+                    <Badge variant="outline" className="text-[10px]">
+                      {TIPO_LABELS[tipo] ?? tipo}
+                    </Badge>
+                  ) : null;
+                })()}
               </div>
 
               <div className="space-y-1.5">
@@ -654,7 +724,12 @@ export function FichaDropzone() {
                     <div key={id} className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-md bg-muted/50">
                       <div className="flex items-center gap-2 min-w-0">
                         <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                        <span className="text-sm truncate max-w-[220px]">{archivo.file.name}</span>
+                        <span className="text-sm truncate max-w-[160px]">{archivo.file.name}</span>
+                        {archivo.tipoDetectado && archivo.tipoDetectado !== "desconocido" && (
+                          <Badge variant="secondary" className="text-[10px] shrink-0">
+                            {TIPO_LABELS[archivo.tipoDetectado] ?? archivo.tipoDetectado}
+                          </Badge>
+                        )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <Select onValueChange={(v) => moverArchivo(id, false, v)}>
@@ -877,13 +952,23 @@ export function FichaDropzone() {
                   )}
                   {entry.status === "listo" && entry.tipo === "multimedia" && iconoMultimedia(entry.file.name)}
                   {entry.status === "error" && <X className="h-4 w-4 shrink-0 text-destructive" />}
-                  <span className="text-sm text-foreground truncate max-w-[220px]">{entry.rutaRelativa}</span>
+                  <span className="text-sm text-foreground truncate max-w-[180px]">{entry.rutaRelativa}</span>
                   <span className="text-xs text-muted-foreground shrink-0">
                     ({(entry.file.size / 1024).toFixed(1)} KB)
                   </span>
                   {entry.carpeta && (
                     <Badge variant="outline" className="text-[10px] shrink-0">
                       {entry.carpeta}
+                    </Badge>
+                  )}
+                  {entry.tipoDetectado && entry.tipoDetectado !== "desconocido" && (
+                    <Badge variant="secondary" className="text-[10px] shrink-0">
+                      {TIPO_LABELS[entry.tipoDetectado] ?? entry.tipoDetectado}
+                    </Badge>
+                  )}
+                  {entry.sugerencia && (
+                    <Badge variant="outline" className="text-[10px] shrink-0 text-amber-600 border-amber-400">
+                      multimedia
                     </Badge>
                   )}
                 </div>
@@ -893,6 +978,9 @@ export function FichaDropzone() {
               </div>
               {entry.status === "error" && entry.error && (
                 <p className="text-xs text-destructive mt-1 pl-6">{entry.error}</p>
+              )}
+              {entry.sugerencia && !entry.error && (
+                <p className="text-xs text-amber-600 dark:text-amber-400 mt-1 pl-6">{entry.sugerencia}</p>
               )}
             </div>
           ))}

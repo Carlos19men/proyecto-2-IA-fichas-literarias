@@ -8,6 +8,8 @@ con datos del grafo literario en Neo4j.
 
 import logging
 import sys
+import uuid
+import time as _time
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
@@ -155,13 +157,61 @@ def debug_search(q: str = "Ramon Isidro"):
 # Una ficha real ocupa 1-3 páginas (2-10k caracteres). Textos mucho más largos
 # (libros digitalizados, OCR de cientos de páginas) no son fichas y el LLM local
 # no puede procesarlos: se rechazan con un mensaje claro.
-MAX_CARACTERES_FICHA = 40_000
+MAX_CARACTERES_FICHA = 25_000
 
 MENSAJE_TEXTO_MUY_LARGO = (
     "El documento tiene {n} caracteres: es demasiado largo para ser una ficha "
     "(parece un libro u obra completa digitalizada). Este flujo extrae fichas de 1-3 páginas. "
     "Sube el documento de la ficha; el libro puede adjuntarse como multimedia (PDF) del grupo."
 )
+
+# ─── LoteStore ────────────────────────────────────────────────────────────────
+# Almacén temporal en memoria: texto + chunks de archivos recién subidos.
+# Cada entrada expira al cabo de 1 hora; la limpieza es perezosa (al acceder).
+# Si el backend se reinicia, las entradas se pierden; el frontend mostrará
+# "lote expirado" y pedirá volver a subir los archivos.
+
+_LOTE_TTL = 3600  # segundos
+_lote: dict = {}
+
+
+def _lote_limpiar() -> None:
+    ahora = _time.time()
+    expirados = [k for k, v in _lote.items() if ahora - v["ts"] > _LOTE_TTL]
+    for k in expirados:
+        del _lote[k]
+
+
+def _lote_guardar(
+    nombre: str,
+    texto: str,
+    chunks: list,
+    tipo: str,
+    clave: Optional[str],
+    estado: str,
+) -> str:
+    _lote_limpiar()
+    aid = str(uuid.uuid4())
+    _lote[aid] = {
+        "nombre": nombre,
+        "texto": texto,
+        "chunks": chunks,
+        "tipo": tipo,
+        "clave": clave,
+        "estado": estado,
+        "ts": _time.time(),
+    }
+    return aid
+
+
+def _lote_obtener(aid: str) -> Optional[dict]:
+    entry = _lote.get(aid)
+    if entry is None:
+        return None
+    if _time.time() - entry["ts"] > _LOTE_TTL:
+        del _lote[aid]
+        return None
+    return entry
 
 
 class GenerarFichaRequest(BaseModel):
@@ -210,6 +260,12 @@ def extraer_texto_de_documento(nombre: str, contenido: bytes) -> str:
     import os
 
     ext = os.path.splitext(nombre)[1].lower()
+
+    if ext in (".txt", ".md"):
+        try:
+            return contenido.decode("utf-8", errors="replace").strip()
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"No se pudo leer el archivo de texto: {e}")
 
     if ext == ".pdf":
         try:
@@ -293,6 +349,113 @@ async def extraer_texto_doc(archivo: UploadFile = File(...)):
     return {"texto": texto, "nombre": archivo.filename}
 
 
+@app.post("/api/preparar-lote")
+async def preparar_lote(archivos: List[UploadFile] = File(...)):
+    """
+    Recibe N archivos en una sola petición multipart, extrae su texto, los chunkea
+    y detecta su tipo de ficha usando los parsers determinísticos (sin LLM).
+
+    El texto y los chunks se almacenan en el LoteStore (memoria, TTL 1 h) y la
+    respuesta devuelve SOLO metadatos — el texto nunca sale del backend al navegador.
+
+    Estados posibles por archivo:
+    - listo: texto extraído dentro del límite, chunks generados, tipo detectado.
+    - demasiado_largo: >MAX_CARACTERES_FICHA chars; se sugiere usar como multimedia.
+    - escaneado: PDF sin capa de texto; idem.
+    - error: fallo de extracción no recuperable.
+    """
+    from src.ingestion.chunking import chunk_text
+    from src.ingestion.autor_parser import es_ficha_autor, parsear_ficha_autor_desde_texto
+    from src.ingestion.mito_parser import es_ficha_mitos, parsear_ficha_mitos_desde_texto
+    from src.ingestion.revista_parser import es_ficha_revista, parsear_ficha_revista_desde_texto
+
+    resultados = []
+    for arch in archivos:
+        nombre = arch.filename or "documento"
+        contenido = await arch.read()
+
+        texto = ""
+        estado = "listo"
+        sugerencia: Optional[str] = None
+        tipo = "desconocido"
+        clave: Optional[str] = None
+        n_chars = 0
+
+        try:
+            texto = extraer_texto_de_documento(nombre, contenido)
+            n_chars = len(texto)
+        except HTTPException as exc:
+            detalle = exc.detail or ""
+            if exc.status_code == 422 and "escaneado" in detalle.lower():
+                estado = "escaneado"
+                sugerencia = (
+                    "Este PDF no tiene capa de texto (parece escaneado o basado en imágenes). "
+                    "Se adjuntará como multimedia si lo incluyes en un grupo."
+                )
+            else:
+                estado = "error"
+                sugerencia = detalle
+            resultados.append({
+                "archivo_id": None,
+                "nombre": nombre,
+                "tipo_detectado": tipo,
+                "clave_entidad": clave,
+                "n_caracteres": 0,
+                "n_chunks": 0,
+                "estado": estado,
+                "sugerencia": sugerencia,
+            })
+            continue
+
+        if n_chars > MAX_CARACTERES_FICHA:
+            estado = "demasiado_largo"
+            sugerencia = (
+                f"El documento tiene {n_chars:,} caracteres "
+                f"(límite por ficha: {MAX_CARACTERES_FICHA:,}). "
+                "Parece un libro o documento muy extenso; "
+                "se adjuntará como multimedia si lo incluyes en un grupo."
+            )
+
+        # Detectar tipo con los parsers determinísticos (sin LLM, instantáneo)
+        if es_ficha_mitos(texto):
+            tipo = "mito"
+            datos = parsear_ficha_mitos_desde_texto(texto)
+            mitos = (datos or {}).get("mitos_leyendas") or []
+            clave = mitos[0].get("titulo") if mitos else None
+        elif es_ficha_revista(texto):
+            tipo = "revista"
+            datos = parsear_ficha_revista_desde_texto(texto)
+            revistas = (datos or {}).get("revistas") or []
+            clave = revistas[0].get("titulo") if revistas else None
+        elif es_ficha_autor(texto):
+            tipo = "autor"
+            datos = parsear_ficha_autor_desde_texto(texto)
+            if datos:
+                a = datos.get("autor") or {}
+                n = f"{a.get('nombres', '')} {a.get('apellidos', '')}".strip()
+                clave = n or None
+
+        # Chunkear solo si el texto cabe en una ficha (estado listo)
+        chunks: list = []
+        if estado == "listo":
+            chunks = chunk_text(texto, nombre)
+
+        archivo_id = _lote_guardar(nombre, texto, chunks, tipo, clave, estado)
+
+        resultados.append({
+            "archivo_id": archivo_id,
+            "nombre": nombre,
+            "tipo_detectado": tipo,
+            "clave_entidad": clave,
+            "n_caracteres": n_chars,
+            "n_chunks": len(chunks),
+            "estado": estado,
+            "sugerencia": sugerencia,
+        })
+
+    return {"archivos": resultados}
+
+
 @app.post("/api/generar-ficha")
 def generar_ficha(request: GenerarFichaRequest):
     """
@@ -320,7 +483,10 @@ class MultimediaGrupoRequest(BaseModel):
 
 
 class GenerarFichaGrupoRequest(BaseModel):
-    archivos: List[ArchivoGrupoRequest]
+    # Nuevo formato: IDs de archivos en el LoteStore (texto queda en backend)
+    archivo_ids: List[str] = []
+    # Formato heredado: texto completo (se mantiene para compatibilidad)
+    archivos: List[ArchivoGrupoRequest] = []
     multimedia: List[MultimediaGrupoRequest] = []
     modelo: str = "llama3"
     nombre_autor: Optional[str] = None
@@ -329,10 +495,13 @@ class GenerarFichaGrupoRequest(BaseModel):
 @app.post("/api/generar-ficha-grupo")
 def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
     """
-    Recibe varios archivos de texto que el usuario agrupó como una sola entidad
-    (ej. biografía + crítica del mismo autor) y devuelve UNA sola ficha fusionada,
-    en vez de una ficha por archivo. Los archivos multimedia del grupo (fotos,
-    audio, video) se adjuntan a la ficha resultante sin generar texto para el LLM.
+    Recibe varios archivos (por IDs del LoteStore o por texto directo) agrupados
+    como una sola entidad y devuelve UNA sola ficha fusionada.
+
+    - Con archivo_ids: recupera texto y chunks pre-calculados del LoteStore.
+      Los archivos marcados demasiado_largo/escaneado se adjuntan como multimedia.
+      Aplica validate_ficha_evidence para descartar obras/críticas sin evidencia.
+    - Con archivos (formato heredado): comportamiento anterior, sin chunks pre-calculados.
 
     La respuesta incluye `conflictos`: campos donde dos archivos del grupo
     aportaron valores distintos (nunca se descartan en silencio).
@@ -340,36 +509,86 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
     from src.ingestion.extractor import extraer_json_de_ficha
     from src.ingestion.markdown_parser import complementar_desde_markdown
     from src.ingestion.merger import adjuntar_multimedia, fusionar_fichas, tipo_multimedia_por_extension
+    from src.ingestion.validator import validate_ficha_evidence
+    from src.ingestion.schemas import ChunkSchema
 
-    if not request.archivos:
-        raise HTTPException(status_code=422, detail="El grupo no contiene archivos de texto.")
+    usa_ids = bool(request.archivo_ids)
+    usa_texto = bool(request.archivos)
+
+    if not usa_ids and not usa_texto:
+        raise HTTPException(status_code=422, detail="El grupo no contiene archivos.")
 
     fichas_con_origen = []
     archivos_fallidos: list[dict[str, str]] = []
-    for archivo in request.archivos:
-        if len((archivo.texto or "").strip()) < 20:
-            archivos_fallidos.append(
-                {
+    multimedia_auto: list[dict[str, str]] = []  # de archivos demasiado_largo/escaneado
+    todos_chunks: list = []
+
+    if usa_ids:
+        for aid in request.archivo_ids:
+            entry = _lote_obtener(aid)
+            if entry is None:
+                archivos_fallidos.append({
+                    "archivo": aid,
+                    "error": (
+                        "Lote expirado o ID no encontrado. "
+                        "Vuelve a subir los archivos e intenta de nuevo."
+                    ),
+                })
+                continue
+
+            nombre = entry["nombre"]
+            estado = entry["estado"]
+
+            # Archivos demasiado largos o escaneados se derivan a multimedia
+            if estado in ("demasiado_largo", "escaneado"):
+                multimedia_auto.append({
+                    "nombre": nombre,
+                    "tipo": tipo_multimedia_por_extension(nombre),
+                })
+                continue
+
+            texto = entry["texto"]
+            chunks = entry["chunks"]
+
+            if len(texto.strip()) < 20:
+                archivos_fallidos.append({
+                    "archivo": nombre,
+                    "error": "El archivo no tiene texto suficiente para extraer una ficha.",
+                })
+                continue
+
+            try:
+                ficha = extraer_json_de_ficha(texto, modelo=request.modelo)
+                ficha = complementar_desde_markdown(ficha, texto)
+                fichas_con_origen.append((nombre, ficha))
+                todos_chunks.extend(chunks)
+            except Exception as e:
+                archivos_fallidos.append({"archivo": nombre, "error": str(e)})
+
+    else:
+        # Formato heredado: texto completo en el request
+        for archivo in request.archivos:
+            if len((archivo.texto or "").strip()) < 20:
+                archivos_fallidos.append({
                     "archivo": archivo.nombre,
-                    "error": "El archivo no tiene texto suficiente para extraer una ficha "
-                    "(puede ser un PDF escaneado o un documento vacío).",
-                }
-            )
-            continue
-        if len(archivo.texto) > MAX_CARACTERES_FICHA:
-            archivos_fallidos.append(
-                {
+                    "error": (
+                        "El archivo no tiene texto suficiente para extraer una ficha "
+                        "(puede ser un PDF escaneado o un documento vacío)."
+                    ),
+                })
+                continue
+            if len(archivo.texto) > MAX_CARACTERES_FICHA:
+                archivos_fallidos.append({
                     "archivo": archivo.nombre,
                     "error": MENSAJE_TEXTO_MUY_LARGO.format(n=len(archivo.texto)),
-                }
-            )
-            continue
-        try:
-            ficha = extraer_json_de_ficha(archivo.texto, modelo=request.modelo)
-            ficha = complementar_desde_markdown(ficha, archivo.texto)
-            fichas_con_origen.append((archivo.nombre, ficha))
-        except Exception as e:
-            archivos_fallidos.append({"archivo": archivo.nombre, "error": str(e)})
+                })
+                continue
+            try:
+                ficha = extraer_json_de_ficha(archivo.texto, modelo=request.modelo)
+                ficha = complementar_desde_markdown(ficha, archivo.texto)
+                fichas_con_origen.append((archivo.nombre, ficha))
+            except Exception as e:
+                archivos_fallidos.append({"archivo": archivo.nombre, "error": str(e)})
 
     if not fichas_con_origen:
         raise HTTPException(
@@ -380,18 +599,36 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
     resultado = fusionar_fichas(fichas_con_origen)
     resultado.archivos_fallidos = archivos_fallidos
 
+    # Asignar chunks pre-calculados del lote (solo en el nuevo flujo con archivo_ids)
+    if todos_chunks:
+        resultado.ficha.chunks = [
+            ChunkSchema(**c) if isinstance(c, dict) else c
+            for c in todos_chunks
+        ]
+
+    # Validar evidencia en los chunks (descarta obras/críticas sin respaldo textual)
+    if resultado.ficha.chunks:
+        resultado.ficha, _ = validate_ficha_evidence(resultado.ficha)
+
+    # Nombre de autor de fallback
     if request.nombre_autor and resultado.ficha.autor is not None and (
-        not resultado.ficha.autor.nombres or resultado.ficha.autor.nombres.lower() in ("desconocido", "")
+        not resultado.ficha.autor.nombres
+        or resultado.ficha.autor.nombres.lower() in ("desconocido", "")
     ):
         partes = request.nombre_autor.strip().split(maxsplit=1)
         resultado.ficha.autor.nombres = partes[0]
         resultado.ficha.autor.apellidos = partes[1] if len(partes) > 1 else ""
         resultado.ficha.autor.nombre_completo = request.nombre_autor.strip()
 
-    if request.multimedia:
+    # Multimedia: del request + auto-derivada de archivos grandes/escaneados
+    todos_multimedia = list(request.multimedia) + [
+        MultimediaGrupoRequest(nombre=m["nombre"], tipo=m["tipo"])
+        for m in multimedia_auto
+    ]
+    if todos_multimedia:
         items = [
             {"nombre": m.nombre, "tipo": m.tipo or tipo_multimedia_por_extension(m.nombre)}
-            for m in request.multimedia
+            for m in todos_multimedia
         ]
         resultado.ficha = adjuntar_multimedia(resultado.ficha, items)
 

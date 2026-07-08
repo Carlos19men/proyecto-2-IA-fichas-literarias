@@ -521,6 +521,38 @@ def _upsert_chunk(session: Session, chunk: ChunkSchema, autor_id: str) -> str:
     return chunk.chunk_id
 
 
+def _upsert_chunk_sin_autor(
+    session: Session,
+    chunk: ChunkSchema,
+    entidad_id: str,
+    label: str = "MitoLeyenda",
+) -> str:
+    """Inserta un nodo Chunk y lo vincula a una entidad que no es Autor (MitoLeyenda, Revista)."""
+    props = _limpiar({
+        "chunk_id": chunk.chunk_id,
+        "source_file": chunk.source_file,
+        "order": chunk.order,
+        "texto": chunk.texto,
+        "metadata": chunk.metadata,
+        "embedding": chunk.embedding,
+    })
+
+    session.run(
+        f"""
+        MATCH (e:{label} {{fichaId: $entidadId}})
+        MERGE (c:Chunk {{chunk_id: $chunk_id}})
+        ON CREATE SET c += $props
+        ON MATCH  SET c += $props
+        WITH e, c
+        MERGE (e)-[:TIENE_CHUNK]->(c)
+        """,
+        entidadId=entidad_id,
+        chunk_id=chunk.chunk_id,
+        props=props,
+    )
+    return chunk.chunk_id
+
+
 # ---------------------------------------------------------------------------
 # Función principal pública
 # ---------------------------------------------------------------------------
@@ -591,8 +623,13 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
         for media in mito.multimedia:
             _upsert_multimedia(session, media, "MitoLeyenda", {"titulo": mito.titulo})
 
+    # 11. Chunks de fichas sin autor (vinculados al primer MitoLeyenda)
+    if autor is None and primer_mito_id and ficha.chunks:
+        for chunk in ficha.chunks:
+            _upsert_chunk_sin_autor(session, chunk, primer_mito_id, "MitoLeyenda")
+
     if autor is not None:
         print(f"   ✅ Ficha guardada: {autor.nombres} {autor.apellidos} | Obras: {len(autor.obras)} | Críticas: {len(autor.criticas)} | Chunks: {len(ficha.chunks)}")
         return autor_id
-    print(f"   ✅ Ficha guardada sin autor | Mitos/Leyendas: {len(ficha.mitos_leyendas)}")
+    print(f"   ✅ Ficha guardada sin autor | Mitos/Leyendas: {len(ficha.mitos_leyendas)} | Chunks: {len(ficha.chunks)}")
     return primer_mito_id or ""

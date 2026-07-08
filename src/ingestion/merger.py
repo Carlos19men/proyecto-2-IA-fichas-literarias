@@ -78,6 +78,32 @@ class ResultadoFusion:
         }
 
 
+def _dice_sim(a: str, b: str) -> float:
+    """Coeficiente de similitud de Dice entre dos cadenas usando bigramas de caracteres."""
+    if not a or not b:
+        return 0.0
+    bg_a = {a[i : i + 2] for i in range(len(a) - 1)}
+    bg_b = {b[i : i + 2] for i in range(len(b) - 1)}
+    if not bg_a or not bg_b:
+        return 1.0 if a == b else 0.0
+    return 2 * len(bg_a & bg_b) / (len(bg_a) + len(bg_b))
+
+
+def _normalizar_para_match(nombre: str) -> str:
+    """Normaliza texto para comparación: sin extensión, sin puntuación, minúsculas."""
+    import re
+    import os
+
+    nombre = os.path.splitext(nombre)[0]  # quitar extensión de archivo
+    nombre = re.sub(r"[^a-záéíóúñüA-ZÁÉÍÓÚÑÜ0-9\s]", " ", nombre)
+    return normalizar_texto_plano(nombre).lower()
+
+
+# Umbral mínimo de similitud Dice para considerar que un archivo multimedia
+# corresponde a una obra o revista específica en vez del autor general.
+_UMBRAL_MATCH_MULTIMEDIA = 0.45
+
+
 def es_valor_vacio(valor: Any) -> bool:
     if valor is None:
         return True
@@ -247,19 +273,49 @@ def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict[str, st
     Adjunta archivos multimedia del grupo (fotos, audio, video) a la ficha ya
     extraída/fusionada, sin duplicar los que ya venían del texto.
 
-    - Si la ficha tiene autor, se adjuntan al autor.
-    - Si no tiene autor (p. ej. mito/leyenda), se adjuntan al primer mito/leyenda
-      (o a la primera revista si fuera una ficha de revista sin autor).
+    Estrategia de asignación (por orden de prioridad):
+    1. Comparar el nombre del archivo contra títulos de obras/revistas/antologías
+       usando el coeficiente de similitud de Dice (umbral 0.45). Si hay match,
+       el archivo va a esa entidad específica.
+    2. Si no hay match, el archivo va al autor (o al primer mito/revista si no hay autor).
     """
     if ficha.autor is not None:
-        existentes = {m.enlace for m in ficha.autor.multimedia}
-        nuevos = [
-            Multimedia(enlace=item["nombre"], tipo=item.get("tipo") or tipo_multimedia_por_extension(item["nombre"]))
-            for item in archivos
-            if item["nombre"] not in existentes
-        ]
-        if nuevos:
-            ficha.autor.multimedia = list(ficha.autor.multimedia) + nuevos
+        # Construir tabla de candidatos (obra / revista / antologia) con título normalizado
+        candidatos: list[tuple[str, Any]] = []
+        for obra in ficha.autor.obras:
+            candidatos.append((_normalizar_para_match(obra.titulo), obra))
+        for revista in ficha.revistas:
+            candidatos.append((_normalizar_para_match(revista.titulo), revista))
+        for antologia in ficha.antologias:
+            candidatos.append((_normalizar_para_match(antologia.titulo), antologia))
+
+        existentes_autor = {m.enlace for m in ficha.autor.multimedia}
+
+        for item in archivos:
+            nombre = item["nombre"]
+            if nombre in existentes_autor:
+                continue
+            tipo = item.get("tipo") or tipo_multimedia_por_extension(nombre)
+            media = Multimedia(enlace=nombre, tipo=tipo)
+
+            # Intentar match con una entidad específica
+            nombre_norm = _normalizar_para_match(nombre)
+            mejor_score = 0.0
+            mejor_entidad = None
+            for titulo_norm, entidad in candidatos:
+                score = _dice_sim(nombre_norm, titulo_norm)
+                if score > mejor_score:
+                    mejor_score = score
+                    mejor_entidad = entidad
+
+            if mejor_score >= _UMBRAL_MATCH_MULTIMEDIA and mejor_entidad is not None:
+                existentes_entidad = {m.enlace for m in mejor_entidad.multimedia}
+                if nombre not in existentes_entidad:
+                    mejor_entidad.multimedia.append(media)
+            else:
+                ficha.autor.multimedia.append(media)
+                existentes_autor.add(nombre)
+
         return ficha
 
     # Ficha sin autor: adjuntar al primer mito/leyenda o revista disponible.
