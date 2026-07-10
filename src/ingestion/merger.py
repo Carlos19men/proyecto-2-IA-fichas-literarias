@@ -268,7 +268,7 @@ def fusionar_fichas(fichas_con_origen: list[tuple[str, FichaLiterariaSchema]]) -
     )
 
 
-def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict[str, str]]) -> FichaLiterariaSchema:
+def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict]) -> FichaLiterariaSchema:
     """
     Adjunta archivos multimedia del grupo (fotos, audio, video) a la ficha ya
     extraída/fusionada, sin duplicar los que ya venían del texto.
@@ -278,7 +278,19 @@ def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict[str, st
        usando el coeficiente de similitud de Dice (umbral 0.45). Si hay match,
        el archivo va a esa entidad específica.
     2. Si no hay match, el archivo va al autor (o al primer mito/revista si no hay autor).
+
+    Cada item puede incluir `enlace` (URL estable) y `doc_id` (DocumentoPDF V2).
     """
+    def _media_from_item(item: dict) -> Multimedia:
+        nombre = item["nombre"]
+        tipo = item.get("tipo") or tipo_multimedia_por_extension(nombre)
+        enlace = item.get("enlace") or nombre
+        return Multimedia(
+            enlace=enlace,
+            tipo=tipo,
+            doc_id=item.get("doc_id"),
+        )
+
     if ficha.autor is not None:
         # Construir tabla de candidatos (obra / revista / antologia) con título normalizado
         candidatos: list[tuple[str, Any]] = []
@@ -293,10 +305,10 @@ def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict[str, st
 
         for item in archivos:
             nombre = item["nombre"]
-            if nombre in existentes_autor:
+            enlace = item.get("enlace") or nombre
+            if enlace in existentes_autor or nombre in existentes_autor:
                 continue
-            tipo = item.get("tipo") or tipo_multimedia_por_extension(nombre)
-            media = Multimedia(enlace=nombre, tipo=tipo)
+            media = _media_from_item(item)
 
             # Intentar match con una entidad específica
             nombre_norm = _normalizar_para_match(nombre)
@@ -310,11 +322,11 @@ def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict[str, st
 
             if mejor_score >= _UMBRAL_MATCH_MULTIMEDIA and mejor_entidad is not None:
                 existentes_entidad = {m.enlace for m in mejor_entidad.multimedia}
-                if nombre not in existentes_entidad:
+                if enlace not in existentes_entidad and nombre not in existentes_entidad:
                     mejor_entidad.multimedia.append(media)
             else:
                 ficha.autor.multimedia.append(media)
-                existentes_autor.add(nombre)
+                existentes_autor.add(enlace)
 
         return ficha
 
@@ -327,11 +339,13 @@ def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict[str, st
     if destino_lista is None:
         return ficha
     existentes = {m.enlace for m in destino_lista}
-    nuevos = [
-        Multimedia(enlace=item["nombre"], tipo=item.get("tipo") or tipo_multimedia_por_extension(item["nombre"]))
-        for item in archivos
-        if item["nombre"] not in existentes
-    ]
+    nuevos = []
+    for item in archivos:
+        nombre = item["nombre"]
+        enlace = item.get("enlace") or nombre
+        if enlace in existentes or nombre in existentes:
+            continue
+        nuevos.append(_media_from_item(item))
     if nuevos:
         destino_lista.extend(nuevos)
     return ficha

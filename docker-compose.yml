@@ -1,70 +1,107 @@
-version: "3.8"
-
 services:
-  # --- 1. BASE DE DATOS DE GRAFOS (GraphRAG y Producción) ---
   neo4j:
-    image: neo4j:5.15.0-community # Versión recomendada en tu MD para evitar errores de índices vectoriales
-    container_name: neo4j_literario # Nombre exacto que busca tu sección de Troubleshooting
+    image: neo4j:5.15.0-community
+    container_name: neo4j_literario
     ports:
-      - "7474:7474" # Interfaz gráfica web (Neo4j Browser)
-      - "7687:7687" # Puerto Bolt para la conexión de tus scripts de Python (init_db.py)
+      - "7474:7474"
+      - "7687:7687"
     volumes:
       - neo4j_data:/data
       - neo4j_plugins:/plugins
     environment:
-      # Mapeo dinámico: Docker lee estas variables directamente desde tu archivo .env
-      - NEO4J_AUTH=${NEO4J_USERNAME}/${NEO4J_PASSWORD}
-      # Habilitamos APOC, indispensable para cargas masivas y algoritmos de grafos
+      - NEO4J_AUTH=${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:-password123}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
     networks:
       - letrascopio_network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
     restart: unless-stopped
 
-  # --- 2. GESTIÓN DOCUMENTAL (Fase de Limpieza y Human-in-the-loop) ---
   mongodb:
-    image: mongo:latest
+    image: mongo:7
     container_name: letrascopio_mongo
     ports:
-      - "27017:27017" # Puerto estándar para conectar MongoDB Compass o FastAPI
+      - "27017:27017"
     volumes:
       - mongo_data:/data/db
     environment:
-      # Credenciales de administración para la base de datos documental
       - MONGO_INITDB_ROOT_USERNAME=admin
       - MONGO_INITDB_ROOT_PASSWORD=letrascopio_secret_password
     networks:
       - letrascopio_network
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
-# --- VOLÚMENES PERSISTENTES ---
-# Evitan que la información de los autores de Bolívar se borre al apagar el contenedor
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: letrascopio_api
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - NEO4J_URI=bolt://neo4j:7687
+      - MONGO_URI=mongodb://admin:letrascopio_secret_password@mongodb:27017/?authSource=admin
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - PDF_INGESTION_V2=${PDF_INGESTION_V2:-true}
+      - PDF_TEMP_DIR=/tmp/pdf_worker
+    volumes:
+      - pdf_tmp:/tmp/pdf_worker
+    networks:
+      - letrascopio_network
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  pdf-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: letrascopio_pdf_worker
+    command: ["python", "-m", "src.ingestion.pdf.worker"]
+    env_file:
+      - .env
+    environment:
+      - NEO4J_URI=bolt://neo4j:7687
+      - MONGO_URI=mongodb://admin:letrascopio_secret_password@mongodb:27017/?authSource=admin
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - PDF_INGESTION_V2=${PDF_INGESTION_V2:-true}
+      - PDF_TEMP_DIR=/tmp/pdf_worker
+    volumes:
+      - pdf_tmp:/tmp/pdf_worker
+    networks:
+      - letrascopio_network
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   neo4j_data:
   neo4j_plugins:
   mongo_data:
+  pdf_tmp:
 
-# --- RED INTERNA ---
-# Permite que MongoDB, Neo4j y tu FastAPI se comuniquen entre sí de forma segura
 networks:
   letrascopio_network:
     driver: bridge
-
-  # --- 3. FRONTEND UNIFICADO (Next.js Web + Admin) ---
-  web:
-    build:
-      context: .
-      dockerfile: apps/web/Dockerfile
-    container_name: letrascopio_web
-    ports:
-      - "3000:3000" # Puerto principal del portal y dashboard
-    environment:
-      - NODE_ENV=production
-      # Puedes agregar variables de entorno específicas aquí
-      # - NEXT_PUBLIC_API_URL=http://api:8000
-    networks:
-      - letrascopio_network
-    restart: unless-stopped
-    depends_on:
-      - neo4j
-      - mongodb

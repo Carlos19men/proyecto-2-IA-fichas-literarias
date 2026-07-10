@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getSupportedExtensions, isMediaFile, isSupported } from "@/lib/file-converters";
 import { archivosDesdeInput, carpetaDe, expandirDataTransferItems, type ArchivoConRuta } from "@/lib/file-tree";
 import { agruparPorClave, type ItemAgrupable } from "@/lib/entity-grouping";
@@ -49,13 +49,34 @@ type TipoContenido = "texto" | "multimedia";
 /** Respuesta por archivo del endpoint /api/preparar-lote */
 interface BackendArchivoMetadata {
   archivo_id: string | null;
+  doc_id?: string | null;
+  job_id?: string | null;
   nombre: string;
   tipo_detectado: string;
   clave_entidad: string | null;
   n_caracteres: number;
   n_chunks: number;
-  estado: "listo" | "demasiado_largo" | "escaneado" | "error";
+  total_paginas?: number | null;
+  pages_ocr?: number;
+  progress_pct?: number;
+  estado: "listo" | "demasiado_largo" | "escaneado" | "indexando" | "indexado" | "error";
   sugerencia: string | null;
+  deduplicated?: boolean;
+}
+
+interface JobStatusPayload {
+  job_id: string;
+  doc_id: string;
+  status: string;
+  checkpoint_page: number;
+  total_paginas: number | null;
+  pages_done: number;
+  pages_ocr: number;
+  pages_text_layer: number;
+  pages_error: number;
+  n_chunks: number;
+  progress_pct: number;
+  error?: string | null;
 }
 
 interface ArchivoProcesado {
@@ -64,13 +85,20 @@ interface ArchivoProcesado {
   rutaRelativa: string;
   carpeta: string | null;
   tipo: TipoContenido;
-  status: "procesando" | "listo" | "error";
+  status: "procesando" | "listo" | "error" | "indexando";
   error?: string;
   /** ID en el LoteStore del backend (solo archivos de texto procesados por el backend). */
   archivoId?: string;
+  /** DocumentoPDF canónico (ingesta V2). */
+  docId?: string;
+  jobId?: string;
+  progressPct?: number;
+  totalPaginas?: number | null;
+  pagesOcr?: number;
+  nChunks?: number;
   tipoDetectado?: "autor" | "mito" | "revista" | "desconocido";
   claveEntidad?: string | null;
-  /** Aviso ámbar para archivos demasiado largos o escaneados que irán como multimedia. */
+  /** Aviso ámbar para archivos demasiado largos, OCR o indexación asíncrona. */
   sugerencia?: string;
 }
 
@@ -209,8 +237,25 @@ export function FichaDropzone() {
           if (r.estado === "error") {
             return { ...a, status: "error" as const, error: r.sugerencia || "Error al procesar el archivo." };
           }
+          if (r.estado === "indexando" || r.estado === "indexado") {
+            // PDF V2 durable: multimedia documental con job asíncrono.
+            return {
+              ...a,
+              tipo: "multimedia" as TipoContenido,
+              status: (r.estado === "indexado" ? "listo" : "indexando") as ArchivoProcesado["status"],
+              docId: r.doc_id ?? undefined,
+              jobId: r.job_id ?? undefined,
+              progressPct: r.progress_pct ?? (r.estado === "indexado" ? 100 : 0),
+              totalPaginas: r.total_paginas ?? null,
+              pagesOcr: r.pages_ocr ?? 0,
+              nChunks: r.n_chunks ?? 0,
+              tipoDetectado: r.tipo_detectado as ArchivoProcesado["tipoDetectado"],
+              claveEntidad: r.clave_entidad,
+              sugerencia: r.sugerencia ?? undefined,
+            };
+          }
           if (r.estado === "escaneado") {
-            // PDFs escaneados: no hay texto indexable, quedan como multimedia.
+            // PDFs escaneados (legado): no hay texto indexable, quedan como multimedia.
             return {
               ...a,
               tipo: "multimedia" as TipoContenido,
@@ -222,7 +267,7 @@ export function FichaDropzone() {
             };
           }
           if (r.estado === "demasiado_largo") {
-            // PDFs largos con capa de texto: siguen siendo archivos textuales para
+            // PDFs largos con capa de texto (legado): siguen siendo archivos textuales para
             // enviar su archivoId al backend, pero muestran aviso ámbar porque su
             // contenido no se usará completo para ficha sino para búsqueda.
             return {
@@ -258,6 +303,107 @@ export function FichaDropzone() {
     }
   }, []);
 
+  // Polling de jobs PDF V2 con backoff; se cancela al desmontar.
+  const pendingJobKey = archivos
+    .filter((a) => a.status === "indexando" && a.jobId)
+    .map((a) => `${a.id}:${a.jobId}`)
+    .sort()
+    .join("|");
+
+  useEffect(() => {
+    if (!pendingJobKey) return;
+
+    let cancelled = false;
+    let delay = 1500;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const poll = async () => {
+      if (cancelled) return;
+      const snapshot = pendingJobKey.split("|").map((pair) => {
+        const [id, jobId] = pair.split(":");
+        return { id, jobId };
+      });
+      let stillPending = false;
+      for (const arch of snapshot) {
+        if (!arch.jobId) continue;
+        try {
+          const res = await fetch(`${API_URL}/api/ingestas/${arch.jobId}`);
+          if (!res.ok) {
+            stillPending = true;
+            continue;
+          }
+          const job: JobStatusPayload = await res.json();
+          const done = job.status === "completed";
+          const failed = job.status === "failed";
+          setArchivos((prev) =>
+            prev.map((a) =>
+              a.id !== arch.id
+                ? a
+                : {
+                    ...a,
+                    status: done ? "listo" : failed ? "error" : "indexando",
+                    progressPct: job.progress_pct,
+                    totalPaginas: job.total_paginas,
+                    pagesOcr: job.pages_ocr,
+                    nChunks: job.n_chunks,
+                    error: failed ? job.error || "Ingesta PDF fallida" : undefined,
+                    sugerencia: done
+                      ? `Indexado: ${job.total_paginas ?? "?"} págs, ${job.pages_ocr} OCR, ${job.n_chunks} chunks`
+                      : failed
+                        ? job.error || "Fallo recuperable — puedes reintentar"
+                        : `Ingesta PDF: ${job.status} · pág ${job.pages_done}/${job.total_paginas ?? "?"} · ${job.progress_pct}%`,
+                  }
+            )
+          );
+          if (!done && !failed) stillPending = true;
+        } catch {
+          stillPending = true;
+        }
+      }
+      if (!cancelled && stillPending) {
+        delay = Math.min(delay * 1.4, 8000);
+        timer = setTimeout(poll, delay);
+      }
+    };
+
+    timer = setTimeout(poll, delay);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [pendingJobKey]);
+
+  const reintentarPdf = async (archivoId: string) => {
+    const arch = archivoPorId.get(archivoId);
+    if (!arch?.jobId) return;
+    try {
+      const res = await fetch(`${API_URL}/api/ingestas/${arch.jobId}/reintentar`, { method: "POST" });
+      if (!res.ok) {
+        const err = await res.text();
+        toast({ variant: "destructive", title: "No se pudo reintentar", description: err.slice(0, 200) });
+        return;
+      }
+      const data = await res.json();
+      setArchivos((prev) =>
+        prev.map((a) =>
+          a.id === archivoId
+            ? {
+                ...a,
+                status: "indexando",
+                jobId: data.job_id,
+                docId: data.doc_id,
+                error: undefined,
+                progressPct: 0,
+                sugerencia: "Reencolado — esperando al worker…",
+              }
+            : a
+        )
+      );
+    } catch (err) {
+      toast({ variant: "destructive", title: "Error de red al reintentar", description: String(err) });
+    }
+  };
+
   const handleDrop = useCallback(
     async (e: React.DragEvent) => {
       e.preventDefault();
@@ -286,7 +432,9 @@ export function FichaDropzone() {
 
   const archivosListos = archivos.filter((a) => a.status === "listo");
   const archivosTextoListos = archivosListos.filter((a) => a.tipo === "texto");
-  const hayArchivosProcesando = archivos.some((a) => a.status === "procesando");
+  const hayArchivosProcesando = archivos.some((a) => a.status === "procesando" || a.status === "indexando");
+  const pdfsPendientes = archivos.filter((a) => a.status === "indexando");
+  const pdfsFallidos = archivos.filter((a) => a.status === "error" && a.docId);
 
   // ─── Transición carga -> revisión: agrupar por carpeta y por entidad detectada ──
 
@@ -485,13 +633,31 @@ export function FichaDropzone() {
         .map((id) => archivoPorId.get(id))
         .filter((a): a is ArchivoProcesado => Boolean(a));
 
+      const docsPendientes = archivosMedia.filter((a) => a.status === "indexando" || (a.docId && a.status !== "listo" && a.status !== "error"));
+      if (docsPendientes.length > 0) {
+        toast({
+          variant: "destructive",
+          title: `PDFs aún indexándose en "${grupo.nombre}"`,
+          description: "Espera a que terminen o quítalos del grupo antes de generar la ficha.",
+        });
+        continue;
+      }
+
+      const documentoIds = [
+        ...archivosTexto.filter((a) => a.docId).map((a) => a.docId!),
+        ...archivosMedia.filter((a) => a.docId && a.status === "listo").map((a) => a.docId!),
+      ];
+
       try {
         const res = await fetch(`${API_URL}/api/generar-ficha-grupo`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            archivo_ids: archivosTexto.map((a) => a.archivoId!),
-            multimedia: archivosMedia.map((a) => ({ nombre: a.file.name })),
+            archivo_ids: archivosTexto.filter((a) => a.archivoId).map((a) => a.archivoId!),
+            documento_ids: documentoIds,
+            multimedia: archivosMedia
+              .filter((a) => !a.docId)
+              .map((a) => ({ nombre: a.file.name })),
             modelo,
             nombre_autor: gruposValidos.length === 1 && nombreAutor.trim() ? nombreAutor.trim() : undefined,
           }),
@@ -957,7 +1123,7 @@ export function FichaDropzone() {
             <div key={entry.id} className="py-2 px-3 rounded-md bg-muted/50">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 min-w-0">
-                  {entry.status === "procesando" && (
+                  {(entry.status === "procesando" || entry.status === "indexando") && (
                     <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />
                   )}
                   {entry.status === "listo" && entry.tipo === "texto" && (
@@ -979,15 +1145,40 @@ export function FichaDropzone() {
                       {TIPO_LABELS[entry.tipoDetectado] ?? entry.tipoDetectado}
                     </Badge>
                   )}
-                  {entry.sugerencia && (
+                  {entry.docId && entry.status === "listo" && (
+                    <Badge variant="outline" className="text-[10px] shrink-0 text-green-700 border-green-500">
+                      indexado
+                      {entry.nChunks != null ? ` · ${entry.nChunks} chunks` : ""}
+                      {entry.totalPaginas != null ? ` · ${entry.totalPaginas}p` : ""}
+                    </Badge>
+                  )}
+                  {entry.status === "indexando" && (
+                    <Badge variant="outline" className="text-[10px] shrink-0 text-amber-600 border-amber-400">
+                      indexando {entry.progressPct != null ? `${Math.round(entry.progressPct)}%` : ""}
+                    </Badge>
+                  )}
+                  {entry.sugerencia && !entry.docId && (
                     <Badge variant="outline" className="text-[10px] shrink-0 text-amber-600 border-amber-400">
                       {entry.tipo === "texto" ? "indexable" : "sin OCR"}
                     </Badge>
                   )}
                 </div>
-                <button onClick={() => removeArchivo(entry.id)} className="text-muted-foreground hover:text-destructive shrink-0">
-                  <X className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  {entry.status === "error" && entry.jobId && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => reintentarPdf(entry.id)}
+                    >
+                      Reintentar
+                    </Button>
+                  )}
+                  <button onClick={() => removeArchivo(entry.id)} className="text-muted-foreground hover:text-destructive">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
               {entry.status === "error" && entry.error && (
                 <p className="text-xs text-destructive mt-1 pl-6">{entry.error}</p>
@@ -998,6 +1189,15 @@ export function FichaDropzone() {
             </div>
           ))}
         </div>
+      )}
+
+      {(pdfsPendientes.length > 0 || pdfsFallidos.length > 0) && (
+        <p className="text-xs text-muted-foreground">
+          {pdfsPendientes.length > 0 &&
+            `${pdfsPendientes.length} PDF(s) indexándose — espera antes de continuar. `}
+          {pdfsFallidos.length > 0 &&
+            `${pdfsFallidos.length} PDF(s) con fallo recuperable — usa Reintentar.`}
+        </p>
       )}
 
       <Button

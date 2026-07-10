@@ -10,7 +10,7 @@ El sistema permite procesar textos biográficos y críticos complejos de la regi
 El proyecto está construido sobre una arquitectura modular de tres capas totalmente locales:
 
 1. **Capa de Almacenamiento (Base de Datos Híbrida):** * **Neo4j (Docker):** Mantiene de forma persistente e interconectada los nodos (Autor, Obra, Crítica, Mitos) y sus relaciones conceptuales.
-   * **MongoDB (Docker):** Almacena los documentos en formato JSON crudo extraídos directamente de las fichas para auditoría e historial editorial.
+   * **MongoDB (Docker):** Fuente de verdad documental para la ingesta PDF V2 (GridFS: PDF original + texto bruto, jobs, páginas y checkpoints).
 2. **Capa Lógica y Orquestación (Backend Python):** Desarrollada con **LangChain** y **Pydantic**. Gobierna la ingesta de datos, la validación estricta de esquemas y moldes literarios, la inyección de la memoria histórica conversacional y la traducción de lenguaje natural a consultas estructuradas en código Cypher.
 3. **Capa de Inteligencia y Frontend (LLM e Interfaz):** Ejecutada localmente mediante **Ollama** (*Qwen 2.5* o *Llama 3* para razonamiento y *Nomic-Embed-Text* para vectores de 768 dimensiones) combinada con una interfaz web dinámica en **Chainlit** que incluye soporte Speech-to-Text mediante **Faster-Whisper** para procesar notas de voz.
 
@@ -22,7 +22,9 @@ El proyecto está construido sobre una arquitectura modular de tres capas totalm
 ├── .env.example              # Plantilla de variables de entorno (no subir .env real)
 ├── .gitignore                # Exclusiones de Git (archivos temporales, venv, .env)
 ├── Dockerfile                # Receta de Docker para la aplicación web (Opcional)
-├── docker-compose.yml        # Orquestador de contenedores (Neo4j + MongoDB)
+├── docker-compose.yml        # Neo4j + MongoDB + API + pdf-worker
+├── Dockerfile.backend        # Imagen Python 3.11 con Tesseract spa+eng
+├── docs/PDF_INGESTION_V2.md  # Rollout / rollback de la ingesta PDF durable
 ├── requirements.txt          # Dependencias y librerías del proyecto
 ├── app_visual.py             # Servidor e interfaz gráfica de usuario (Chainlit)
 ├── data/
@@ -30,6 +32,9 @@ El proyecto está construido sobre una arquitectura modular de tres capas totalm
 └── src/
     ├── __init__.py
     ├── config.py             # Lector centralizado de variables de entorno
+    ├── ingestion/pdf/        # Servicio, worker, OCR, repositorios Mongo/GridFS
+    ├── busqueda/             # API FastAPI + GraphRAG (incluye chunks PDF)
+    ├── database/             # Neo4j + mongo.py
     ├── app/
     │   ├── __init__.py
     │   └── main.py           # Lógica del Chat por Consola y memoria contextual
@@ -73,15 +78,19 @@ NEO4J_URI=bolt://localhost:7687
 NEO4J_USERNAME=neo4j
 NEO4J_PASSWORD=tu_contrasena_segura_aquí  # <-- Elige tu clave local
 
-# Configuración de MongoDB (Base de datos de Documentos)
-MONGO_URI=mongodb://admin:otra_contrasena_segura@localhost:27017/
+# Configuración de MongoDB (Base de datos de Documentos / PDF V2)
+MONGO_URI=mongodb://admin:otra_contrasena_segura@localhost:27017/?authSource=admin
+MONGO_DB=letrascopio
+
+# Ingesta PDF durable (OCR selectivo + worker)
+PDF_INGESTION_V2=true
+OCR_LANG=spa+eng
 
 # Configuración de Modelos (Ollama Local)
 OLLAMA_BASE_URL=http://localhost:11434
-
 ```
 
-
+Ver también [docs/PDF_INGESTION_V2.md](docs/PDF_INGESTION_V2.md) y `.env.example` para el resto de variables (worker, OCR, GridFS).
 
 ### PASO 2: Levantar la Infraestructura en Docker
 
@@ -90,16 +99,18 @@ Con las credenciales listas en el paso anterior, le indicamos a Docker Compose q
 1. Construye y enciende los contenedores en segundo plano (*detached mode*):
 ```bash
 docker compose --env-file .env up -d
-
 ```
 
-
-2. Verifica que ambos motores (`neo4j_literario` y `letrascopio_mongo`) hayan encendido exitosamente:
+2. Verifica que los servicios (`neo4j_literario`, `letrascopio_mongo`, y opcionalmente `letrascopio_api` / `letrascopio_pdf_worker`) hayan encendido:
 ```bash
 docker ps
-
 ```
 
+CLI de PDFs:
+```bash
+python -m src.ingestion.pdf.cli ingest libro.pdf --wait
+python -m src.ingestion.pdf.cli status PDF_<sha>
+```
 
 
 ### PASO 3: Inicializar el Esquema del Grafo (Constraints e Índices)

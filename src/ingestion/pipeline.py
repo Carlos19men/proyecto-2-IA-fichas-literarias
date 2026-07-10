@@ -83,7 +83,33 @@ def adjuntar_multimedia_carpeta(
 
     for ruta in archivos.get("texto", []):
         if Path(ruta).suffix.lower() == ".pdf":
-            _agregar(ruta, "pdf")
+            # Preferir enlace estable V2 si el documento ya está en Mongo.
+            enlace = ruta
+            doc_id = None
+            try:
+                from src.config import Config
+                if Config.PDF_INGESTION_V2:
+                    from src.ingestion.pdf.service import PdfIngestionService
+                    upload = PdfIngestionService().ingest_path(ruta)
+                    enlace = f"/api/documentos/{upload.doc_id}/archivo"
+                    doc_id = upload.doc_id
+            except Exception:
+                pass
+            if enlace in enlaces_existentes:
+                continue
+            item = Multimedia(
+                enlace=enlace,
+                tipo="pdf",
+                restriccion=restriccion_defecto,
+                doc_id=doc_id,
+            )
+            if es_revista and ficha.revistas:
+                ficha.revistas[0].multimedia.append(item)
+            elif tiene_autor:
+                ficha.autor.multimedia.append(item)
+            elif ficha.mitos_leyendas:
+                ficha.mitos_leyendas[0].multimedia.append(item)
+            enlaces_existentes.add(enlace)
 
     return ficha
 

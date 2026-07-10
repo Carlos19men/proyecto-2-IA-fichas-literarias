@@ -29,6 +29,7 @@ class Multimedia(BaseModel):
     tipo: str = Field(description="Tipo de multimedia: imagen, audio, video, pdf")
     restriccion: Optional[str] = Field(None, description="Restricción de acceso: público, privado, restringido")
     embedding: Optional[List[float]] = Field(None, description="Vector de 768 dimensiones para búsqueda semántica")
+    doc_id: Optional[str] = Field(None, description="Referencia al DocumentoPDF canónico (ingesta V2)")
 
 class ChunkSchema(BaseModel):
     """Chunk de texto extraído antes de subir a Neo4j."""
@@ -38,6 +39,9 @@ class ChunkSchema(BaseModel):
     texto: str = Field(description="Texto del chunk")
     metadata: Optional[dict] = Field(default_factory=dict, description="Metadata adicional del chunk")
     embedding: Optional[List[float]] = Field(None, description="Embedding vectorial del chunk")
+    doc_id: Optional[str] = Field(None, description="DocumentoPDF de origen (ingesta V2)")
+    page_start: Optional[int] = Field(None, description="Página inicial 1-based")
+    page_end: Optional[int] = Field(None, description="Página final 1-based")
 
 class PublicacionAgrupacion(BaseModel):
     """Publicación generada por una agrupación literaria."""

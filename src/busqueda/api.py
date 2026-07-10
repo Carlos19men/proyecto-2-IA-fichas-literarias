@@ -12,10 +12,12 @@ import uuid
 import time as _time
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 from typing import List, Optional
 
 from src.busqueda.buscador import GraphRAGSearcher
+from src.config import Config
 
 # El pipeline de ingesta usa emojis en sus prints (ej. poblar_embeddings, insertar_ficha).
 # En Windows la consola por defecto usa cp1252 y no puede codificarlos, lo que rompe
@@ -71,10 +73,21 @@ class ChatMetadata(BaseModel):
     audios: Optional[List[str]] = None
     pdfs: Optional[List[str]] = None
 
+class ChatFuente(BaseModel):
+    tipo: str
+    doc_id: Optional[str] = None
+    nombre: Optional[str] = None
+    page_start: Optional[int] = None
+    page_end: Optional[int] = None
+    fragmento: Optional[str] = None
+    score: Optional[float] = None
+
+
 class ChatResponse(BaseModel):
     respuesta_texto: str
     metadata: Optional[ChatMetadata] = None
     relatedQuestions: List[str] = []
+    fuentes: List[ChatFuente] = []
 
 
 # ─── Endpoints ────────────────────────────────────────────────────
@@ -82,7 +95,12 @@ class ChatResponse(BaseModel):
 @app.get("/")
 def root():
     """Health check — verifica que el servidor está vivo."""
-    return {"status": "ok", "service": "LetraScopio API", "version": "0.1.0"}
+    return {
+        "status": "ok",
+        "service": "LetraScopio API",
+        "version": "0.1.0",
+        "pdf_ingestion_v2": Config.PDF_INGESTION_V2,
+    }
 
 
 @app.get("/api/debug")
@@ -344,9 +362,105 @@ async def extraer_texto_doc(archivo: UploadFile = File(...)):
     Recibe un documento (.docx/.doc/.pdf) y devuelve su texto plano.
     El frontend usa este endpoint para convertir el archivo antes de generar la ficha.
     """
+    nombre = archivo.filename or "documento.docx"
+    if Config.PDF_INGESTION_V2 and nombre.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=410,
+            detail=(
+                "La extracción síncrona de PDF está deshabilitada con PDF_INGESTION_V2. "
+                "Usa POST /api/documentos/pdf o /api/preparar-lote."
+            ),
+        )
     contenido = await archivo.read()
-    texto = extraer_texto_de_documento(archivo.filename or "documento.docx", contenido)
+    texto = extraer_texto_de_documento(nombre, contenido)
     return {"texto": texto, "nombre": archivo.filename}
+
+
+# ─── Ingesta PDF V2 (asíncrona / durable) ─────────────────────────
+
+@app.post("/api/documentos/pdf", status_code=202)
+async def upload_documento_pdf(archivo: UploadFile = File(...)):
+    """Sube un PDF a GridFS y encola un job de ingesta durable."""
+    from src.ingestion.pdf.service import PdfIngestionService
+
+    if not Config.PDF_INGESTION_V2:
+        raise HTTPException(status_code=503, detail="PDF_INGESTION_V2 está desactivado.")
+
+    nombre = archivo.filename or "documento.pdf"
+    contenido = await archivo.read()
+    try:
+        svc = PdfIngestionService()
+        resp = svc.ingest_bytes(filename=nombre, content=contenido)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Error al ingerir PDF")
+        raise HTTPException(status_code=500, detail=f"No se pudo ingerir el PDF: {exc}")
+    return resp.model_dump()
+
+
+@app.get("/api/ingestas/{job_id}")
+def get_ingesta_status(job_id: str):
+    from src.ingestion.pdf.service import PdfIngestionService
+
+    try:
+        return PdfIngestionService().get_job_status(job_id).model_dump()
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Job no encontrado")
+
+
+@app.post("/api/ingestas/{job_id}/reintentar", status_code=202)
+def reintentar_ingesta(job_id: str):
+    from src.ingestion.pdf.service import PdfIngestionService
+
+    try:
+        return PdfIngestionService().retry_job(job_id).model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/documentos/{doc_id}")
+def get_documento(doc_id: str):
+    from src.ingestion.pdf.service import PdfIngestionService
+
+    try:
+        return PdfIngestionService().get_document_status(doc_id).model_dump()
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Documento no encontrado")
+
+
+@app.get("/api/documentos/{doc_id}/archivo")
+def descargar_documento_archivo(doc_id: str):
+    from src.ingestion.pdf.service import PdfIngestionService
+
+    svc = PdfIngestionService()
+    try:
+        doc = svc.get_document_status(doc_id)
+        stream = svc.repo.open_pdf_stream(doc_id)
+    except (KeyError, FileNotFoundError):
+        raise HTTPException(status_code=404, detail="Archivo no encontrado")
+    return StreamingResponse(
+        stream,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{doc.nombre}"'},
+    )
+
+
+@app.get("/api/documentos/{doc_id}/texto")
+def descargar_documento_texto(doc_id: str):
+    from src.ingestion.pdf.service import PdfIngestionService
+
+    svc = PdfIngestionService()
+    try:
+        stream = svc.repo.open_raw_text_stream(doc_id)
+        doc = svc.get_document_status(doc_id)
+    except (KeyError, FileNotFoundError):
+        raise HTTPException(status_code=404, detail="Texto bruto no disponible")
+    return StreamingResponse(
+        stream,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{doc.nombre}.txt"'},
+    )
 
 
 @app.post("/api/preparar-lote")
@@ -355,24 +469,80 @@ async def preparar_lote(archivos: List[UploadFile] = File(...)):
     Recibe N archivos en una sola petición multipart, extrae su texto, los chunkea
     y detecta su tipo de ficha usando los parsers determinísticos (sin LLM).
 
-    El texto y los chunks se almacenan en el LoteStore (memoria, TTL 1 h) y la
-    respuesta devuelve SOLO metadatos — el texto nunca sale del backend al navegador.
+    Con PDF_INGESTION_V2=true los PDF se delegan al servicio durable (Mongo/GridFS)
+    y la respuesta incluye doc_id/job_id/progreso asíncrono sin exponer texto.
+
+    El texto y los chunks de otros formatos se almacenan en el LoteStore (memoria,
+    TTL 1 h) y la respuesta devuelve SOLO metadatos.
 
     Estados posibles por archivo:
     - listo: texto extraído dentro del límite, chunks generados, tipo detectado.
     - demasiado_largo: >MAX_CARACTERES_FICHA chars; se sugiere usar como multimedia.
-    - escaneado: PDF sin capa de texto; idem.
+    - indexando: PDF encolado/procesándose en el worker V2.
+    - indexado: PDF V2 completado (chunks en Neo4j).
+    - escaneado: (legado) PDF sin capa de texto.
     - error: fallo de extracción no recuperable.
     """
     from src.ingestion.chunking import chunk_text
     from src.ingestion.autor_parser import es_ficha_autor, parsear_ficha_autor_desde_texto
     from src.ingestion.mito_parser import es_ficha_mitos, parsear_ficha_mitos_desde_texto
     from src.ingestion.revista_parser import es_ficha_revista, parsear_ficha_revista_desde_texto
+    from src.ingestion.pdf.service import PdfIngestionService
 
     resultados = []
     for arch in archivos:
         nombre = arch.filename or "documento"
         contenido = await arch.read()
+        ext = (nombre.rsplit(".", 1)[-1] if "." in nombre else "").lower()
+
+        # ── PDF V2: no usa LoteStore ni truncado ──
+        if Config.PDF_INGESTION_V2 and ext == "pdf":
+            try:
+                svc = PdfIngestionService()
+                upload = svc.ingest_bytes(filename=nombre, content=contenido)
+                job = svc.get_job_status(upload.job_id)
+                estado = "indexado" if job.status == "completed" else "indexando"
+                sugerencia = (
+                    "PDF encolado para ingesta durable (OCR selectivo + indexación). "
+                    "Puedes seguir el progreso con el job_id; no se enviará el libro "
+                    "completo al LLM de fichas."
+                )
+                if job.status == "completed":
+                    sugerencia = (
+                        f"PDF indexado ({job.total_paginas or '?'} páginas, "
+                        f"{job.n_chunks} chunks). Disponible para búsqueda; "
+                        "solo aportará texto a la ficha si cabe en el límite del LLM."
+                    )
+                resultados.append({
+                    "archivo_id": None,
+                    "doc_id": upload.doc_id,
+                    "job_id": upload.job_id,
+                    "nombre": nombre,
+                    "tipo_detectado": "desconocido",
+                    "clave_entidad": None,
+                    "n_caracteres": 0,
+                    "n_chunks": job.n_chunks,
+                    "total_paginas": job.total_paginas,
+                    "pages_ocr": job.pages_ocr,
+                    "progress_pct": job.progress_pct,
+                    "estado": estado,
+                    "sugerencia": sugerencia,
+                    "deduplicated": upload.deduplicated,
+                })
+            except Exception as exc:
+                resultados.append({
+                    "archivo_id": None,
+                    "doc_id": None,
+                    "job_id": None,
+                    "nombre": nombre,
+                    "tipo_detectado": "desconocido",
+                    "clave_entidad": None,
+                    "n_caracteres": 0,
+                    "n_chunks": 0,
+                    "estado": "error",
+                    "sugerencia": f"Error al encolar PDF: {exc}",
+                })
+            continue
 
         texto = ""
         estado = "listo"
@@ -482,11 +652,14 @@ class ArchivoGrupoRequest(BaseModel):
 class MultimediaGrupoRequest(BaseModel):
     nombre: str
     tipo: Optional[str] = None
+    doc_id: Optional[str] = None
 
 
 class GenerarFichaGrupoRequest(BaseModel):
     # Nuevo formato: IDs de archivos en el LoteStore (texto queda en backend)
     archivo_ids: List[str] = []
+    # Documentos PDF V2 (Mongo/GridFS) — no usan LoteStore
+    documento_ids: List[str] = []
     # Formato heredado: texto completo (se mantiene para compatibilidad)
     archivos: List[ArchivoGrupoRequest] = []
     multimedia: List[MultimediaGrupoRequest] = []
@@ -497,12 +670,14 @@ class GenerarFichaGrupoRequest(BaseModel):
 @app.post("/api/generar-ficha-grupo")
 def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
     """
-    Recibe varios archivos (por IDs del LoteStore o por texto directo) agrupados
-    como una sola entidad y devuelve UNA sola ficha fusionada.
+    Recibe varios archivos (por IDs del LoteStore, documento_ids PDF V2 o texto
+    directo) agrupados como una sola entidad y devuelve UNA sola ficha fusionada.
 
     - Con archivo_ids: recupera texto y chunks pre-calculados del LoteStore.
       Los archivos marcados demasiado_largo/escaneado se adjuntan como multimedia.
       Aplica validate_ficha_evidence para descartar obras/críticas sin evidencia.
+    - Con documento_ids (PDF V2): exige jobs completed; PDFs cortos pueden aportar
+      texto al LLM si caben en MAX_CARACTERES_FICHA; los largos solo multimedia+chunks.
     - Con archivos (formato heredado): comportamiento anterior, sin chunks pre-calculados.
 
     La respuesta incluye `conflictos`: campos donde dos archivos del grupo
@@ -513,17 +688,71 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
     from src.ingestion.merger import adjuntar_multimedia, fusionar_fichas, tipo_multimedia_por_extension
     from src.ingestion.validator import validate_ficha_evidence
     from src.ingestion.schemas import ChunkSchema
+    from src.ingestion.pdf.service import PdfIngestionService
+    from src.ingestion.pdf.models import DocumentState
 
     usa_ids = bool(request.archivo_ids)
+    usa_docs = bool(request.documento_ids)
     usa_texto = bool(request.archivos)
 
-    if not usa_ids and not usa_texto:
+    if not usa_ids and not usa_texto and not usa_docs:
         raise HTTPException(status_code=422, detail="El grupo no contiene archivos.")
 
     fichas_con_origen = []
     archivos_fallidos: list[dict[str, str]] = []
-    multimedia_auto: list[dict[str, str]] = []  # de archivos demasiado_largo/escaneado
+    multimedia_auto: list[dict[str, str]] = []  # de archivos demasiado_largo/escaneado/PDF V2
     todos_chunks: list = []
+
+    if usa_docs:
+        svc = PdfIngestionService()
+        for doc_id in request.documento_ids:
+            try:
+                doc = svc.get_document_status(doc_id)
+            except KeyError:
+                archivos_fallidos.append({
+                    "archivo": doc_id,
+                    "error": "Documento PDF no encontrado.",
+                })
+                continue
+
+            if doc.status != DocumentState.COMPLETED.value:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"El documento '{doc.nombre}' ({doc_id}) aún no está indexado "
+                        f"(estado={doc.status}). Espera a que el worker termine o reintenta el job."
+                    ),
+                )
+
+            multimedia_auto.append({
+                "nombre": doc.nombre,
+                "tipo": "pdf",
+                "doc_id": doc_id,
+            })
+
+            # Chunks ya indexados en Mongo (manifiesto); se adjuntan a la ficha
+            # para evidencia/validación sin reenviar el libro al LLM.
+            for ch in svc.repo.list_chunks(doc_id):
+                todos_chunks.append({
+                    "chunk_id": ch.chunk_id,
+                    "source_file": doc.nombre,
+                    "order": ch.order,
+                    "texto": ch.texto,
+                    "metadata": ch.metadata,
+                    "embedding": ch.embedding,
+                    "doc_id": doc_id,
+                    "page_start": ch.page_start,
+                    "page_end": ch.page_end,
+                })
+
+            texto_ficha = svc.text_for_ficha(doc_id, MAX_CARACTERES_FICHA)
+            if texto_ficha and len(texto_ficha.strip()) >= 20:
+                try:
+                    ficha = extraer_json_de_ficha(texto_ficha, modelo=request.modelo)
+                    ficha = complementar_desde_markdown(ficha, texto_ficha)
+                    fichas_con_origen.append((doc.nombre, ficha))
+                except Exception as e:
+                    archivos_fallidos.append({"archivo": doc.nombre, "error": str(e)})
 
     if usa_ids:
         for aid in request.archivo_ids:
@@ -577,7 +806,7 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
             except Exception as e:
                 archivos_fallidos.append({"archivo": nombre, "error": str(e)})
 
-    else:
+    elif usa_texto:
         # Formato heredado: texto completo en el request
         for archivo in request.archivos:
             if len((archivo.texto or "").strip()) < 20:
@@ -602,7 +831,18 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
             except Exception as e:
                 archivos_fallidos.append({"archivo": archivo.nombre, "error": str(e)})
 
+    # Solo documentos PDF V2 sin ficha textual: no se inventa una ficha vacía.
+    # Hace falta al menos un .docx/.txt/.md (o un PDF corto que quepa en el LLM).
     if not fichas_con_origen:
+        if usa_docs and not usa_ids and not usa_texto:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Los PDF del grupo están indexados como multimedia/chunks, pero ninguno "
+                    "aporta texto corto suficiente para generar una ficha. Incluye el .docx "
+                    "de la ficha en el mismo grupo."
+                ),
+            )
         raise HTTPException(
             status_code=422,
             detail=f"Ningún archivo del grupo pudo procesarse. Errores: {archivos_fallidos}",
@@ -611,7 +851,7 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
     resultado = fusionar_fichas(fichas_con_origen)
     resultado.archivos_fallidos = archivos_fallidos
 
-    # Asignar chunks pre-calculados del lote (solo en el nuevo flujo con archivo_ids)
+    # Asignar chunks pre-calculados del lote / PDF V2
     if todos_chunks:
         resultado.ficha.chunks = [
             ChunkSchema(**c) if isinstance(c, dict) else c
@@ -632,16 +872,26 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
         resultado.ficha.autor.apellidos = partes[1] if len(partes) > 1 else ""
         resultado.ficha.autor.nombre_completo = request.nombre_autor.strip()
 
-    # Multimedia: del request + auto-derivada de archivos grandes/escaneados
+    # Multimedia: del request + auto-derivada de archivos grandes/escaneados/PDF V2
     todos_multimedia = list(request.multimedia) + [
-        MultimediaGrupoRequest(nombre=m["nombre"], tipo=m["tipo"])
+        MultimediaGrupoRequest(
+            nombre=m["nombre"],
+            tipo=m.get("tipo"),
+            doc_id=m.get("doc_id"),
+        )
         for m in multimedia_auto
     ]
     if todos_multimedia:
-        items = [
-            {"nombre": m.nombre, "tipo": m.tipo or tipo_multimedia_por_extension(m.nombre)}
-            for m in todos_multimedia
-        ]
+        items = []
+        for m in todos_multimedia:
+            item = {
+                "nombre": m.nombre,
+                "tipo": m.tipo or tipo_multimedia_por_extension(m.nombre),
+            }
+            if m.doc_id:
+                item["enlace"] = f"/api/documentos/{m.doc_id}/archivo"
+                item["doc_id"] = m.doc_id
+            items.append(item)
         resultado.ficha = adjuntar_multimedia(resultado.ficha, items)
 
     return resultado.to_dict()
@@ -781,4 +1031,5 @@ def chat(request: ChatRequest):
         respuesta_texto=resultado["respuesta_texto"],
         metadata=ChatMetadata(**resultado["metadata"]) if resultado.get("metadata") else None,
         relatedQuestions=resultado.get("relatedQuestions", []),
+        fuentes=[ChatFuente(**f) for f in resultado.get("fuentes", []) if isinstance(f, dict)],
     )

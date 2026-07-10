@@ -241,6 +241,7 @@ def _upsert_multimedia(session: Session, media: Multimedia, label_padre: str, ma
         "tipo":       media.tipo,
         "restriccion": media.restriccion,
         "embedding":  media.embedding,
+        "doc_id":     getattr(media, "doc_id", None),
     })
 
     condicion = " AND ".join(f"n.{k} = ${k}" for k in match_padre)
@@ -515,6 +516,9 @@ def _upsert_chunk(session: Session, chunk: ChunkSchema, autor_id: str) -> str:
         "texto": chunk.texto,
         "metadata": json.dumps(chunk.metadata, ensure_ascii=False) if chunk.metadata is not None else None,
         "embedding": chunk.embedding,
+        "doc_id": getattr(chunk, "doc_id", None),
+        "page_start": getattr(chunk, "page_start", None),
+        "page_end": getattr(chunk, "page_end", None),
     })
 
     session.run(
@@ -547,6 +551,9 @@ def _upsert_chunk_sin_autor(
         "texto": chunk.texto,
         "metadata": json.dumps(chunk.metadata, ensure_ascii=False) if chunk.metadata is not None else None,
         "embedding": chunk.embedding,
+        "doc_id": getattr(chunk, "doc_id", None),
+        "page_start": getattr(chunk, "page_start", None),
+        "page_end": getattr(chunk, "page_end", None),
     })
 
     session.run(

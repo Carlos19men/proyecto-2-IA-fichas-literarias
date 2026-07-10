@@ -88,6 +88,44 @@ def leer_archivo_ficha(ruta_archivo: str) -> str:
         return "\n".join([doc.page_content for doc in documentos])
 
     elif extension == ".pdf":
+        # Preferir el servicio durable V2 cuando está activo: encola OCR/indexación
+        # y, si el job ya está completo, devuelve el texto bruto consolidado.
+        # Para el pipeline síncrono de carpetas también se intenta extracción
+        # página a página (capa textual + OCR) sin límite de caracteres.
+        from src.config import Config
+
+        if Config.PDF_INGESTION_V2:
+            try:
+                from src.ingestion.pdf.service import PdfIngestionService
+                from src.ingestion.pdf.extractor import iter_pages
+                from src.ingestion.pdf.utils import page_separator
+
+                svc = PdfIngestionService()
+                upload = svc.ingest_path(ruta_archivo)
+                # Intento rápido: si ya estaba deduplicado y completo, leer texto.
+                try:
+                    st = svc.get_job_status(upload.job_id)
+                    if st.status == "completed":
+                        texto = svc.text_for_ficha(upload.doc_id, max_chars=10**12)
+                        if texto:
+                            return texto
+                        stream = svc.repo.open_raw_text_stream(upload.doc_id)
+                        try:
+                            return stream.read().decode("utf-8", errors="replace")
+                        finally:
+                            stream.close()
+                except Exception:
+                    pass
+                # Extracción local inmediata para el pipeline de carpetas (el worker
+                # sigue indexando en paralelo). Sin truncar.
+                partes = []
+                for page in iter_pages(ruta_archivo):
+                    partes.append(f"{page_separator(page.page_number)}{page.texto or ''}")
+                return "".join(partes).strip()
+            except Exception:
+                # Fallback al loader legado si Mongo/OCR no están disponibles.
+                pass
+
         loader = PyPDFLoader(ruta_archivo)
         documentos = loader.load()
         return "\n\n".join(doc.page_content for doc in documentos)
