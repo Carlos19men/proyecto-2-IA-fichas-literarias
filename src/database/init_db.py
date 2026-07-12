@@ -18,6 +18,10 @@ def _crear_constraints(session):
         ("unique_multimedia_ficha",  "Multimedia",       "fichaId"),
         ("unique_mitleyenda_ficha",  "MitoLeyenda",      "fichaId"),
 
+        # --- DocumentoPDF / Chunk (ingesta PDF V2) ---
+        ("unique_documento_pdf_doc_id", "DocumentoPDF", "doc_id"),
+        ("unique_chunk_chunk_id",       "Chunk",        "chunk_id"),
+
         # --- Constraints legacy por nombre/titulo (nombres en español) ---
         ("unique_autor_nombre",      "Autor",            "nombres"),
         ("unique_obra_titulo",       "Obra",             "titulo"),
@@ -85,6 +89,18 @@ def _crear_indices_fulltext(session):
             FOR (ml:MitoLeyenda)
             ON EACH [ml.titulo, ml.tema_principal, ml.descripcion]
         """)
+
+        session.run("""
+            CREATE FULLTEXT INDEX fulltext_documento_pdf IF NOT EXISTS
+            FOR (d:DocumentoPDF)
+            ON EACH [d.nombre, d.doc_id, d.content_sha256]
+        """)
+
+        session.run("""
+            CREATE FULLTEXT INDEX fulltext_chunk_texto IF NOT EXISTS
+            FOR (c:Chunk)
+            ON EACH [c.texto, c.source_file, c.doc_id]
+        """)
     except Exception as e:
         print(f"[WARN] No se pudieron crear algunos índices fulltext: {e}")
 
@@ -144,7 +160,19 @@ def _crear_indices_vectoriales(session):
             }
         """)
 
-        print("[OK] Índices vectoriales creados con éxito (Critica, Autor, Multimedia, Obra — 768 dims, cosine).")
+        # 5. Índice para Chunks
+        session.run("""
+            CREATE VECTOR INDEX index_chunks_vector IF NOT EXISTS
+            FOR (c:Chunk) ON (c.embedding)
+            OPTIONS {
+              indexConfig: {
+                `vector.dimensions`: 768,
+                `vector.similarity_function`: "cosine"
+              }
+            }
+        """)
+
+        print("[OK] Índices vectoriales creados con éxito (Critica, Autor, Multimedia, Obra, Chunk — 768 dims, cosine).")
     except Exception as e:
         print(f"[WARN] No se pudieron crear índices vectoriales (ver versión Neo4j / configuración): {e}")
 
@@ -162,6 +190,9 @@ def configurar_base_de_datos():
     (Antologia)-[:CONTIENE]->(Obra)
     (Autor)-[:RELACIONADO_CON]->(MitoLeyenda)
     (Multimedia)-[:ASOCIADA_A]->(Autor | Obra | Revista | Antologia | MitoLeyenda)
+    (Multimedia)-[:REPRESENTA]->(DocumentoPDF)
+    (DocumentoPDF)-[:TIENE_CHUNK]->(Chunk)
+    (DocumentoPDF)-[:REFERENCIA_A]->(Autor | Obra | Revista | Antologia | MitoLeyenda)
     """
     if not db.test_connection():
         return

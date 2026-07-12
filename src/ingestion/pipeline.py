@@ -3,6 +3,7 @@ Pipeline de ingesta de datos literarios.
 
 Flujo completo para una carpeta de ficha:
   escanear_carpeta_ficha(carpeta)
+    → convertir_a_markdown(ruta)             [preprocess.py]
     → leer_texto_principal(carpeta)          [loaders.py]
     → extraer_json_de_ficha(texto)           [extractor.py]
     → adjuntar_multimedia(ficha, archivos)   [este módulo]
@@ -19,12 +20,17 @@ from typing import Optional
 
 from src.ingestion.loaders import (
     escanear_carpeta_ficha,
+    leer_archivo_ficha,
     leer_texto_principal,
     clasificar_archivo,
 )
 from src.ingestion.extractor import extraer_json_de_ficha
 from src.ingestion.embeddings import poblar_embeddings
-from src.ingestion.schemas import FichaLiterariaSchema, Multimedia
+from src.ingestion.schemas import FichaLiterariaSchema, Multimedia, ChunkSchema, ObraSchema
+from src.ingestion.revista_parser import es_resultado_ficha_revista
+from src.ingestion.preprocess import convert_to_markdown
+from src.ingestion.chunking import chunk_text
+from src.ingestion.validator import validate_ficha_evidence
 
 
 # ---------------------------------------------------------------------------
@@ -38,36 +44,72 @@ def adjuntar_multimedia_carpeta(
 ) -> FichaLiterariaSchema:
     """
     Toma los archivos multimedia encontrados en la carpeta de la ficha
-    (imágenes, audio, video) y los agrega a `ficha.autor.multimedia`
-    si aún no están registrados.
+    (imágenes, audio, video) y los agrega al schema si aún no están registrados.
 
-    Esto permite que un .jpg o .pdf encontrado junto al .docx
-    quede reflejado automáticamente en el schema.
+    En fichas de revista, la multimedia va a `revistas[0].multimedia`;
+    en el resto, a `autor.multimedia`.
     """
-    enlaces_existentes = {m.enlace for m in ficha.autor.multimedia}
+    es_revista = es_resultado_ficha_revista(ficha)
+    tiene_autor = ficha.autor is not None
+    destinos_multimedia = []
+    enlaces_existentes: set[str] = set()
+
+    if es_revista and ficha.revistas:
+        destinos_multimedia.append(ficha.revistas[0].multimedia)
+    if tiene_autor:
+        destinos_multimedia.append(ficha.autor.multimedia)
+    elif ficha.mitos_leyendas:
+        # Ficha de mito/leyenda sin autor: la multimedia va al primer mito.
+        destinos_multimedia.append(ficha.mitos_leyendas[0].multimedia)
+
+    for lista in destinos_multimedia:
+        enlaces_existentes.update(m.enlace for m in lista)
+
+    def _agregar(ruta: str, tipo_valor: str) -> None:
+        if ruta in enlaces_existentes:
+            return
+        item = Multimedia(enlace=ruta, tipo=tipo_valor, restriccion=restriccion_defecto)
+        if es_revista and ficha.revistas:
+            ficha.revistas[0].multimedia.append(item)
+        elif tiene_autor:
+            ficha.autor.multimedia.append(item)
+        elif ficha.mitos_leyendas:
+            ficha.mitos_leyendas[0].multimedia.append(item)
+        enlaces_existentes.add(ruta)
 
     for tipo_clave, tipo_valor in [("imagen", "imagen"), ("audio", "audio"), ("video", "video")]:
         for ruta in archivos.get(tipo_clave, []):
-            if ruta not in enlaces_existentes:
-                ficha.autor.multimedia.append(
-                    Multimedia(
-                        enlace=ruta,
-                        tipo=tipo_valor,
-                        restriccion=restriccion_defecto,
-                    )
-                )
+            _agregar(ruta, tipo_valor)
 
-    # PDFs de obras se adjuntan también como multimedia de tipo "pdf"
     for ruta in archivos.get("texto", []):
-        ext = Path(ruta).suffix.lower()
-        if ext == ".pdf" and ruta not in enlaces_existentes:
-            ficha.autor.multimedia.append(
-                Multimedia(
-                    enlace=ruta,
-                    tipo="pdf",
-                    restriccion=restriccion_defecto,
-                )
+        if Path(ruta).suffix.lower() == ".pdf":
+            # Preferir enlace estable V2 si el documento ya está en Mongo.
+            enlace = ruta
+            doc_id = None
+            try:
+                from src.config import Config
+                if Config.PDF_INGESTION_V2:
+                    from src.ingestion.pdf.service import PdfIngestionService
+                    upload = PdfIngestionService().ingest_path(ruta)
+                    enlace = f"/api/documentos/{upload.doc_id}/archivo"
+                    doc_id = upload.doc_id
+            except Exception:
+                pass
+            if enlace in enlaces_existentes:
+                continue
+            item = Multimedia(
+                enlace=enlace,
+                tipo="pdf",
+                restriccion=restriccion_defecto,
+                doc_id=doc_id,
             )
+            if es_revista and ficha.revistas:
+                ficha.revistas[0].multimedia.append(item)
+            elif tiene_autor:
+                ficha.autor.multimedia.append(item)
+            elif ficha.mitos_leyendas:
+                ficha.mitos_leyendas[0].multimedia.append(item)
+            enlaces_existentes.add(enlace)
 
     return ficha
 
@@ -109,17 +151,107 @@ def procesar_carpeta(
 
         # Paso 2 — Leer texto principal y extraer con LLM
         print("📄 Paso 2/4: Leyendo texto y extrayendo con IA...")
-        texto, ruta_leida = leer_texto_principal(carpeta)
+        # intentar obtener la ruta principal (usar leer_texto_principal existente para elegir)
+        try:
+            ruta_principal = leer_texto_principal(carpeta)[1]
+        except Exception:
+            ruta_principal = None
+
+        ruta_md = None
+        if ruta_principal:
+            ruta_md = convert_to_markdown(ruta_principal)
+
+        # si conversion exitosa usamos el .md, si no usamos la función de lectura normal
+        if ruta_md:
+            texto = leer_archivo_ficha(ruta_md)
+            ruta_leida = ruta_md
+        else:
+            texto, ruta_leida = leer_texto_principal(carpeta)
         print(f"   → Archivo leído: {Path(ruta_leida).name} ({len(texto)} caracteres)")
 
+        # Paso intermedio: dividir el Markdown en chunks antes de extraer e insertar.
+        print("✂️  Paso 2.1: Dividiendo en chunks para búsquedas vectoriales...")
+        ficha_chunks = chunk_text(texto, Path(ruta_leida).name)
+
         ficha: FichaLiterariaSchema = extraer_json_de_ficha(texto)
-        print(f"   → Autor detectado: {ficha.autor.nombres} {ficha.autor.apellidos}")
-        print(f"   → Obras: {len(ficha.autor.obras)} | Críticas: {len(ficha.autor.criticas)}")
+        ficha.chunks = [ChunkSchema(**chunk) for chunk in ficha_chunks]
+
+        # Normalizaciones: asegurar nombre_completo (solo si la ficha tiene autor)
+        try:
+            autor = ficha.autor
+            if autor is not None and not getattr(autor, "nombre_completo", None):
+                n = getattr(autor, "nombres", None)
+                a = getattr(autor, "apellidos", None)
+                if n and a:
+                    autor.nombre_completo = f"{n} {a}"
+        except Exception:
+            pass
+
+        # Mapear revistas a obras solo si hay autor y no hay revistas como entidad principal ni obras propias
+        try:
+            if ficha.autor is not None and not getattr(ficha.autor, "obras", None) and not getattr(ficha, "revistas", None):
+                obras_mapeadas = []
+                for source_name in ("revistas",):
+                    items = getattr(ficha, source_name, None)
+                    if not items:
+                        continue
+                    for m in items:
+                        if isinstance(m, dict):
+                            titulo = m.get("titulo")
+                            descripcion = m.get("descripcion") or m.get("tema_principal") or m.get("genero")
+                            fecha_publicacion = m.get("fecha_publicacion") or m.get("fecha_primer_numero") or ""
+                            lugar = m.get("lugar_publicacion") or m.get("lugar_difusion")
+                            idioma = m.get("idioma_original")
+                        else:
+                            titulo = getattr(m, "titulo", None)
+                            descripcion = getattr(m, "descripcion", None) or getattr(m, "tema_principal", None) or getattr(m, "genero", None)
+                            fecha_publicacion = getattr(m, "fecha_publicacion", None) or getattr(m, "fecha_primer_numero", None) or ""
+                            lugar = getattr(m, "lugar_publicacion", None) or getattr(m, "lugar_difusion", None)
+                            idioma = getattr(m, "idioma_original", None)
+                        obras_mapeadas.append(
+                            ObraSchema(
+                                titulo=titulo or "",
+                                genero=descripcion or "desconocido",
+                                fecha_publicacion=fecha_publicacion,
+                                lugar_publicacion=lugar if isinstance(lugar, dict) else None,
+                                editorial=None,
+                                descripcion=descripcion,
+                                idioma_original=idioma or "español",
+                                multimedia=[],
+                            )
+                        )
+                if obras_mapeadas:
+                    ficha.autor.obras = obras_mapeadas
+        except Exception:
+            pass
+
+        # Validar evidencia en obras y críticas antes de proseguir a embeddings/inserción
+        try:
+            ficha, removed = validate_ficha_evidence(ficha)
+        except Exception:
+            removed = {"obras": [], "criticas": []}
+
+        if ficha.autor is not None:
+            print(f"   → Autor detectado: {ficha.autor.nombres} {ficha.autor.apellidos}")
+            if ficha.revistas and ficha.autor.nombres == "desconocido":
+                print(f"   → Revista detectada: {ficha.revistas[0].titulo}")
+            print(f"   → Obras (verificadas): {len(ficha.autor.obras)} | Críticas (verificadas): {len(ficha.autor.criticas)}")
+        else:
+            print(f"   → Ficha sin autor | Mitos/Leyendas: {len(ficha.mitos_leyendas)} | Revistas: {len(ficha.revistas)}")
+        if ficha.revistas:
+            print(f"   → Revistas: {len(ficha.revistas)}")
+        print(f"   → Chunks generados: {len(ficha.chunks)}")
 
         # Paso 3 — Adjuntar multimedia de la carpeta
         print("🖼️  Paso 3/4: Adjuntando multimedia de la carpeta...")
         ficha = adjuntar_multimedia_carpeta(ficha, archivos)
-        print(f"   → Multimedia total en autor: {len(ficha.autor.multimedia)} elemento(s)")
+        if es_resultado_ficha_revista(ficha) and ficha.revistas:
+            total_mm = len(ficha.revistas[0].multimedia)
+            print(f"   → Multimedia total en revista: {total_mm} elemento(s)")
+        elif ficha.autor is not None:
+            print(f"   → Multimedia total en autor: {len(ficha.autor.multimedia)} elemento(s)")
+        else:
+            print(f"   → Multimedia total en mito/leyenda: {len(ficha.mitos_leyendas[0].multimedia) if ficha.mitos_leyendas else 0} elemento(s)")
 
         # Paso 4 — Embeddings
         if generar_embeddings:

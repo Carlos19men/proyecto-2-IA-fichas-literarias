@@ -61,6 +61,31 @@ def formatear_contexto(datos_enriquecidos: dict) -> str:
         _agregar_si_existe(partes, m, "descripcion", "Descripción")
         _agregar_si_existe(partes, m, "tema_principal", "Tema")
 
+    documento = datos_enriquecidos.get("documento")
+    if documento:
+        partes.append(f"\nDOCUMENTO PDF: {documento.get('nombre', documento.get('doc_id', 'Sin nombre'))}")
+        _agregar_si_existe(partes, documento, "total_paginas", "Páginas")
+        _agregar_si_existe(partes, documento, "pages_ocr", "Páginas OCR")
+        _agregar_si_existe(partes, documento, "texto_len", "Caracteres indexados")
+
+    for ch in datos_enriquecidos.get("chunks", []):
+        # Puede venir enriquecido ({chunk, documento, ...}) o plano
+        if "chunk" in ch or "texto" in ch:
+            texto = ch.get("texto") or (ch.get("chunk") or {}).get("texto") or ""
+            nombre = (
+                ch.get("source_file")
+                or (ch.get("documento") or {}).get("nombre")
+                or (ch.get("chunk") or {}).get("source_file")
+                or "documento"
+            )
+            page = ch.get("page_start") or (ch.get("chunk") or {}).get("page_start")
+            method = ch.get("method") or (ch.get("chunk") or {}).get("method")
+            cita = f"pág. {page}" if page else "página desconocida"
+            metodo = f", método={method}" if method else ""
+            partes.append(f"\nFRAGMENTO ({nombre}, {cita}{metodo}):")
+            if texto:
+                partes.append(f"  {texto[:600]}")
+
     return "\n".join(partes) if partes else "No se encontró información relevante en la base de datos."
 
 

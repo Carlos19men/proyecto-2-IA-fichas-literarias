@@ -58,6 +58,8 @@ INDICES_FULLTEXT = [
     ("fulltext_antologia_titles", "Antologia"),
     ("fulltext_agrupacion_names", "Agrupacion"),
     ("fulltext_mitleyenda_titles", "MitoLeyenda"),
+    ("fulltext_documento_pdf", "DocumentoPDF"),
+    ("fulltext_chunk_texto", "Chunk"),
 ]
 
 INDICES_VECTORIALES = [
@@ -65,6 +67,7 @@ INDICES_VECTORIALES = [
     ("index_obras_vector", "Obra"),
     ("index_criticas_vector", "Critica"),
     ("index_multimedia_vector", "Multimedia"),
+    ("index_chunks_vector", "Chunk"),
 ]
 
 # Caracteres especiales de Lucene que deben escaparse
@@ -357,18 +360,9 @@ Pregunta del usuario: {query}"""),
             print("-> Paso 2: Generando Embedding y buscando similitudes (Vectorial)...")
             resultados_vec = self._buscar_vectorial(session, query, limit=5)
 
-            # 2. Combinar y deduplicar resultados por fichaId
+            # 2. Combinar, deduplicar y limitar chunks por documento
             todos = resultados_ft + resultados_vec
-            vistos: set = set()
-            unicos: List[Dict] = []
-            for r in sorted(todos, key=lambda x: x["score"], reverse=True):
-                fid = r["nodo"].get("fichaId")
-                if fid is None:
-                    # Nodos sin fichaId siempre se incluyen (no deduplicables)
-                    unicos.append(r)
-                elif fid not in vistos:
-                    vistos.add(fid)
-                    unicos.append(r)
+            unicos = self._deduplicar_resultados(todos)
 
             if not unicos:
                 return {
@@ -379,6 +373,7 @@ Pregunta del usuario: {query}"""),
                         "¿Qué autores hay del Estado Bolívar?",
                         "¿Qué es el grupo literario Guayana?",
                     ],
+                    "fuentes": [],
                 }
 
             # 3. Tomar el resultado principal (mayor score)
@@ -389,6 +384,12 @@ Pregunta del usuario: {query}"""),
             # 4. Enriquecer según el tipo de nodo
             print("-> Paso 3: Enriqueciendo la información encontrada...")
             datos_enriquecidos = self._enriquecer_por_tipo(session, tipo_principal, nodo_principal)
+            # Si el principal no es chunk pero hay chunks relevantes, anexarlos al contexto
+            chunks_extra = [r for r in unicos[1:6] if r["tipo"] == "Chunk"]
+            if chunks_extra and "chunks" not in datos_enriquecidos:
+                datos_enriquecidos["chunks"] = [
+                    self._enriquecer_chunk(session, r["nodo"]) for r in chunks_extra
+                ]
             metadata = construir_metadata_autor(datos_enriquecidos)
 
             # 5. Formatear contexto y sintetizar respuesta
@@ -396,16 +397,148 @@ Pregunta del usuario: {query}"""),
             print("-> Paso 4: Redactando respuesta con Inteligencia Artificial (por favor espera)...")
             respuesta_texto = self._sintetizar_respuesta(query, contexto, history)
 
-            # 6. Generar preguntas relacionadas
+            # 6. Generar preguntas relacionadas y fuentes citables
             preguntas = self._generar_preguntas_relacionadas(datos_enriquecidos)
-            
+            fuentes = self._construir_fuentes(unicos[:8])
+
             print("-> Paso 5: ¡Proceso finalizado! Enviando resultados al cliente.")
 
             return {
                 "respuesta_texto": respuesta_texto,
                 "metadata": metadata,
                 "relatedQuestions": preguntas,
+                "fuentes": fuentes,
             }
+
+    @staticmethod
+    def _deduplicar_resultados(todos: List[Dict]) -> List[Dict]:
+        """
+        Deduplica por fichaId/chunk_id/doc_id y limita a 2 chunks por documento
+        para que un PDF largo no desplace todas las demás fuentes.
+        """
+        vistos: set = set()
+        chunks_por_doc: Dict[str, int] = {}
+        unicos: List[Dict] = []
+        for r in sorted(todos, key=lambda x: x["score"], reverse=True):
+            nodo = r["nodo"]
+            tipo = r["tipo"]
+            if tipo == "Chunk":
+                doc_id = nodo.get("doc_id") or "sin_doc"
+                if chunks_por_doc.get(doc_id, 0) >= 2:
+                    continue
+                key = nodo.get("chunk_id") or f"chunk:{nodo.get('order')}:{doc_id}"
+                if key in vistos:
+                    continue
+                vistos.add(key)
+                chunks_por_doc[doc_id] = chunks_por_doc.get(doc_id, 0) + 1
+                unicos.append(r)
+                continue
+
+            fid = nodo.get("fichaId") or nodo.get("doc_id")
+            if fid is None:
+                unicos.append(r)
+            elif fid not in vistos:
+                vistos.add(fid)
+                unicos.append(r)
+        return unicos
+
+    @staticmethod
+    def _construir_fuentes(resultados: List[Dict]) -> List[Dict[str, Any]]:
+        fuentes = []
+        for r in resultados:
+            nodo = r["nodo"]
+            tipo = r["tipo"]
+            if tipo == "Chunk":
+                fuentes.append({
+                    "tipo": "Chunk",
+                    "doc_id": nodo.get("doc_id"),
+                    "nombre": nodo.get("source_file") or nodo.get("doc_id"),
+                    "page_start": nodo.get("page_start"),
+                    "page_end": nodo.get("page_end"),
+                    "fragmento": (nodo.get("texto") or "")[:280],
+                    "score": r.get("score"),
+                })
+            elif tipo == "DocumentoPDF":
+                fuentes.append({
+                    "tipo": "DocumentoPDF",
+                    "doc_id": nodo.get("doc_id"),
+                    "nombre": nodo.get("nombre"),
+                    "page_start": None,
+                    "page_end": None,
+                    "fragmento": None,
+                    "score": r.get("score"),
+                })
+            else:
+                fuentes.append({
+                    "tipo": tipo,
+                    "doc_id": nodo.get("doc_id"),
+                    "nombre": (
+                        nodo.get("nombre")
+                        or nodo.get("titulo")
+                        or f"{nodo.get('nombres', '')} {nodo.get('apellidos', '')}".strip()
+                        or nodo.get("fichaId")
+                    ),
+                    "page_start": None,
+                    "page_end": None,
+                    "fragmento": None,
+                    "score": r.get("score"),
+                })
+        return fuentes
+
+    def _enriquecer_chunk(self, session, nodo_chunk: dict) -> dict:
+        """Recupera DocumentoPDF padre, vecinos y entidad literaria relacionada."""
+        chunk = dict(nodo_chunk)
+        chunk.pop("embedding", None)
+        doc_id = chunk.get("doc_id")
+        documento = None
+        vecinos = []
+        entidad = None
+        try:
+            if doc_id:
+                rec = session.run(
+                    """
+                    MATCH (d:DocumentoPDF {doc_id: $doc_id})
+                    OPTIONAL MATCH (d)-[:REFERENCIA_A]->(e)
+                    RETURN d, e
+                    LIMIT 1
+                    """,
+                    doc_id=doc_id,
+                ).single()
+                if rec and rec["d"]:
+                    documento = dict(rec["d"])
+                if rec and rec["e"]:
+                    entidad = dict(rec["e"])
+                    entidad.pop("embedding", None)
+
+                order = chunk.get("order")
+                if order is not None:
+                    rows = session.run(
+                        """
+                        MATCH (d:DocumentoPDF {doc_id: $doc_id})-[:TIENE_CHUNK]->(c:Chunk)
+                        WHERE c.order >= $order - 1 AND c.order <= $order + 1
+                        RETURN c ORDER BY c.order
+                        """,
+                        doc_id=doc_id,
+                        order=order,
+                    )
+                    for row in rows:
+                        c = dict(row["c"])
+                        c.pop("embedding", None)
+                        vecinos.append(c)
+        except Exception as e:
+            logger.warning("Error enriqueciendo chunk: %s", e)
+
+        return {
+            "chunk": chunk,
+            "documento": documento,
+            "vecinos": vecinos,
+            "entidad": entidad,
+            "page_start": chunk.get("page_start"),
+            "page_end": chunk.get("page_end"),
+            "source_file": chunk.get("source_file") or (documento or {}).get("nombre"),
+            "texto": chunk.get("texto"),
+            "method": chunk.get("method"),
+        }
 
     def _enriquecer_por_tipo(self, session, tipo: str, nodo: dict) -> dict:
         """Despacha el enriquecimiento según el tipo de nodo encontrado."""
@@ -423,12 +556,35 @@ Pregunta del usuario: {query}"""),
 
         elif tipo == "Agrupacion":
             return {"agrupaciones": [nodo]}
-            
+
         elif tipo == "MitoLeyenda":
             return {"mitos": [nodo]}
-            
+
         elif tipo == "Multimedia":
             return self._enriquecer_desde_multimedia(session, nodo)
+
+        elif tipo == "Chunk":
+            enriquecido = self._enriquecer_chunk(session, nodo)
+            # Preferir entidad literaria si el documento está vinculado
+            entidad = enriquecido.get("entidad")
+            if entidad:
+                labels = []
+                try:
+                    lab = session.run(
+                        "MATCH (n {fichaId: $fid}) RETURN labels(n) AS labels LIMIT 1",
+                        fid=entidad.get("fichaId"),
+                    ).single()
+                    labels = list(lab["labels"]) if lab else []
+                except Exception:
+                    labels = []
+                if "Autor" in labels:
+                    base = enriquecer_autor(session, entidad)
+                    base["chunks"] = [enriquecido]
+                    return base
+            return {"chunks": [enriquecido], "documento": enriquecido.get("documento")}
+
+        elif tipo == "DocumentoPDF":
+            return {"documento": nodo}
 
         else:
             # Revista, Antologia, etc.

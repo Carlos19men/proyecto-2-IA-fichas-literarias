@@ -2,6 +2,10 @@ from pydantic import BaseModel, Field
 from typing import List, Optional
 from datetime import date
 
+# Campo "autor" opcional: las fichas de Mitos/Leyendas (y otras que no tengan
+# un autor biográfico) se representan sin nodo Autor, evitando el placeholder
+# falso "nombres=pemón / apellidos=comunidad creadora".
+
 # ============================================================================
 # MODELOS AUXILIARES / ESTRUCTURAS COMPARTIDAS
 # ============================================================================
@@ -25,6 +29,19 @@ class Multimedia(BaseModel):
     tipo: str = Field(description="Tipo de multimedia: imagen, audio, video, pdf")
     restriccion: Optional[str] = Field(None, description="Restricción de acceso: público, privado, restringido")
     embedding: Optional[List[float]] = Field(None, description="Vector de 768 dimensiones para búsqueda semántica")
+    doc_id: Optional[str] = Field(None, description="Referencia al DocumentoPDF canónico (ingesta V2)")
+
+class ChunkSchema(BaseModel):
+    """Chunk de texto extraído antes de subir a Neo4j."""
+    chunk_id: str = Field(description="Identificador único del chunk")
+    source_file: str = Field(description="Archivo de origen del chunk")
+    order: int = Field(description="Orden del chunk dentro del documento")
+    texto: str = Field(description="Texto del chunk")
+    metadata: Optional[dict] = Field(default_factory=dict, description="Metadata adicional del chunk")
+    embedding: Optional[List[float]] = Field(None, description="Embedding vectorial del chunk")
+    doc_id: Optional[str] = Field(None, description="DocumentoPDF de origen (ingesta V2)")
+    page_start: Optional[int] = Field(None, description="Página inicial 1-based")
+    page_end: Optional[int] = Field(None, description="Página final 1-based")
 
 class PublicacionAgrupacion(BaseModel):
     """Publicación generada por una agrupación literaria."""
@@ -71,7 +88,7 @@ class AutorSchema(BaseModel):
     apellidos: str = Field(description="Apellidos del autor")
     nombre_completo: Optional[str] = Field(None, description="Nombre completo formado (nombres + apellidos)")
     sexo: str = Field(description="Género: Femenino, Masculino, Otro, Desconocido")
-    seudonimo: Optional[str] = Field(None, description="Seudónimo literario si lo tiene")
+    seudonimo: Optional[str] = Field(None, description="Seudónimo(s) literarios; varios valores separados por coma")
     
     # Cronología y Ubicación
     fecha_nacimiento: Optional[str] = Field(None, description="Fecha de nacimiento (ISO YYYY-MM-DD o YYYY)")
@@ -86,13 +103,17 @@ class AutorSchema(BaseModel):
     
     # Perfil Literario
     tematica_principal: Optional[str] = Field(None, description="Temas centrales en su obra")
-    genero_principal: str = Field(description="Género principal cultivado (novela, poesía, ensayo, etc.)")
+    genero_principal: str = Field(description="Género(s) principal(es) cultivados; varios valores separados por coma")
     
     # Archivos y Multimedia
     imagen_autor: Optional[str] = Field(None, description="URL o ruta de imagen JPG del autor")
     audio_voz: Optional[str] = Field(None, description="URL o ruta de audio MP3 (voz del autor)")
+    embedding: Optional[List[float]] = Field(None, description="Embedding vectorial para búsquedas semánticas")
     multimedia: List[Multimedia] = Field(default=[], description="Multimedia adicional: documentos, fotos, videos")
     
+    # Resumen biográfico generado por el sistema (persistido como `text` en Neo4j)
+    text: Optional[str] = Field(None, description="Resumen biográfico generado (campo 'text' para persistencia)")
+
     # Relaciones
     obras: List[ObraSchema] = Field(default=[], description="Lista de obras escritas por el autor")
     criticas: List[CriticaSchema] = Field(default=[], description="Críticas y reseñas sobre el autor")
@@ -124,6 +145,7 @@ class RevistaSchema(BaseModel):
     secciones: Optional[str] = Field(None, description="Secciones o categorías de contenido")
     descripcion: Optional[str] = Field(None, description="Temas, géneros predominantes, autores relevantes")
     idioma_original: str = Field(default="español", description="Idioma original de la revista")
+    text: Optional[str] = Field(None, description="Resumen descriptivo para búsqueda semántica")
     multimedia: List[Multimedia] = Field(default=[], description="PDF, portada JPG, etc. para descarga")
 
 class AntologiaSchema(BaseModel):
@@ -151,6 +173,10 @@ class MitoLeyendaSchema(BaseModel):
     texto_completo: Optional[str] = Field(None, description="Texto completo del mito o leyenda")
     tema_principal: str = Field(description="Tema principal: cosmogonía, héroes, animales, etc.")
     descripcion: Optional[str] = Field(None, description="Descripción y análisis del mito")
+    # Referencias bibliográficas de la fuente del mito (obra original y crítica),
+    # usadas en fichas de mito/leyenda que no tienen nodo Autor asociado.
+    obra_referencia: Optional[str] = Field(None, description="Referencia de la obra/compilación donde se publicó el mito")
+    critica_referencia: Optional[dict] = Field(None, description="Crítica bibliográfica asociada al mito (tipo, autor, titulo, fecha_publicacion, referencia_bibliografica, descripcion_resumen)")
     multimedia: List[Multimedia] = Field(default=[], description="Imágenes JPG, audio, video")
 
 # ============================================================================
@@ -158,8 +184,14 @@ class MitoLeyendaSchema(BaseModel):
 # ============================================================================
 
 class FichaLiterariaSchema(BaseModel):
-    """Ficha literaria completa que integra autor, obras, crítica y agrupaciones."""
-    autor: AutorSchema = Field(description="Información completa del autor")
+    """Ficha literaria completa que integra autor, obras, crítica y agrupaciones.
+
+    `autor` es opcional: en fichas de Mitos/Leyendas (y otras entidades sin
+    autor biográfico) debe quedar en None para no generar un nodo Autor falso
+    en Neo4j. La entidad principal vive entonces en su lista correspondiente
+    (p. ej. `mitos_leyendas`).
+    """
+    autor: Optional[AutorSchema] = Field(None, description="Información completa del autor (None en fichas sin autor, p. ej. mitos/leyendas)")
     
     # Colecciones y agrupaciones
     agrupaciones: List[AgrupacionSchema] = Field(default=[], description="Agrupaciones a las que perteneció")
@@ -168,3 +200,6 @@ class FichaLiterariaSchema(BaseModel):
     
     # Tradiciones culturales
     mitos_leyendas: List[MitoLeyendaSchema] = Field(default=[], description="Mitos o leyendas relacionados")
+    
+    # Chunks de texto procesados
+    chunks: List[ChunkSchema] = Field(default=[], description="Chunks de texto generados para embeddings y búsquedas vectoriales")
