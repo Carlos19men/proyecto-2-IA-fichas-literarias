@@ -10,6 +10,8 @@ Relaciones creadas:
   (Critica)-[:CRITICA_DE]->(Autor)
   (Critica)-[:CRITICA_DE]->(Obra) [si la crítica menciona la obra]
   (Multimedia)-[:ASOCIADA_A]->(Autor | Obra | Revista | Antologia | MitoLeyenda)
+  (DocumentoPDF)-[:REFERENCIA_A]->(Autor | Obra | Revista | Antologia | MitoLeyenda)
+  (Multimedia)-[:REPRESENTA]->(DocumentoPDF)
   (Autor)-[:PERTENECE_A]->(Agrupacion)
   (Persona)-[:PERTENECE_A]->(Agrupacion)
   (Agrupacion)-[:PUBLICO]->(PublicacionAgrupacion)
@@ -231,8 +233,19 @@ def _upsert_critica(session: Session, critica: CriticaSchema, autor_id: str, obr
     return critica_id
 
 
-def _upsert_multimedia(session: Session, media: Multimedia, label_padre: str, match_padre: dict) -> None:
-    """Inserta un nodo Multimedia y lo relaciona con el nodo padre."""
+def _upsert_multimedia(
+    session: Session,
+    media: Multimedia,
+    label_padre: str,
+    match_padre: dict,
+    *,
+    entity_ficha_id: Optional[str] = None,
+) -> None:
+    """Inserta un nodo Multimedia y lo relaciona con el nodo padre.
+
+    Si el multimedia trae ``doc_id`` (PDF V2), además crea
+    ``(DocumentoPDF)-[:REFERENCIA_A]->(entidad)`` y persiste el vínculo en Mongo.
+    """
     if not media.enlace:
         return
     media_id = generar_id("MULTIMEDIA", media.enlace)
@@ -260,6 +273,28 @@ def _upsert_multimedia(session: Session, media: Multimedia, label_padre: str, ma
         mediaFichaId=media_id,
         **match_padre,
     )
+
+    doc_id = getattr(media, "doc_id", None)
+    if not doc_id:
+        return
+
+    ficha_id = entity_ficha_id or match_padre.get("fichaId")
+    if not ficha_id:
+        rec = session.run(
+            f"MATCH (n:{label_padre}) WHERE {condicion} RETURN n.fichaId AS fid LIMIT 1",
+            **match_padre,
+        ).single()
+        ficha_id = rec["fid"] if rec else None
+    if not ficha_id:
+        return
+
+    from src.ingestion.pdf.neo4j_projection import (
+        link_document_to_entity,
+        persist_document_entity_link,
+    )
+
+    if link_document_to_entity(session, doc_id, label_padre, ficha_id):
+        persist_document_entity_link(doc_id, label_padre, ficha_id)
 
 
 def _upsert_agrupacion(session: Session, ag: AgrupacionSchema, autor_id: str) -> str:
@@ -600,7 +635,9 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
             obra_id = _upsert_obra(session, obra, autor_id)
             obras_ids.append(obra_id)
             for media in obra.multimedia:
-                _upsert_multimedia(session, media, "Obra", {"titulo": obra.titulo})
+                _upsert_multimedia(
+                    session, media, "Obra", {"titulo": obra.titulo}, entity_ficha_id=obra_id
+                )
 
         # 4. Críticas
         for critica in autor.criticas:
@@ -608,7 +645,9 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
 
         # 5. Multimedia del autor
         for media in autor.multimedia:
-            _upsert_multimedia(session, media, "Autor", {"fichaId": autor_id})
+            _upsert_multimedia(
+                session, media, "Autor", {"fichaId": autor_id}, entity_ficha_id=autor_id
+            )
 
         # 6. Chunks
         for chunk in ficha.chunks:
@@ -620,15 +659,27 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
 
         # 8. Revistas
         for revista in ficha.revistas:
-            _upsert_revista(session, revista, autor_id, obras_ids)
+            revista_id = _upsert_revista(session, revista, autor_id, obras_ids)
             for media in revista.multimedia:
-                _upsert_multimedia(session, media, "Revista", {"titulo": revista.titulo})
+                _upsert_multimedia(
+                    session,
+                    media,
+                    "Revista",
+                    {"titulo": revista.titulo},
+                    entity_ficha_id=revista_id,
+                )
 
         # 9. Antologías
         for antologia in ficha.antologias:
-            _upsert_antologia(session, antologia, autor_id, obras_ids)
+            antologia_id = _upsert_antologia(session, antologia, autor_id, obras_ids)
             for media in antologia.multimedia:
-                _upsert_multimedia(session, media, "Antologia", {"titulo": antologia.titulo})
+                _upsert_multimedia(
+                    session,
+                    media,
+                    "Antologia",
+                    {"titulo": antologia.titulo},
+                    entity_ficha_id=antologia_id,
+                )
     else:
         obras_ids = []
         print("   📌 Ficha sin autor: insertando entidad principal sin nodo Autor.")
@@ -641,7 +692,13 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
             if primer_revista_id is None:
                 primer_revista_id = revista_id
             for media in revista.multimedia:
-                _upsert_multimedia(session, media, "Revista", {"titulo": revista.titulo})
+                _upsert_multimedia(
+                    session,
+                    media,
+                    "Revista",
+                    {"titulo": revista.titulo},
+                    entity_ficha_id=revista_id,
+                )
 
     # 11. Mitos y Leyendas (pueden existir con o sin autor)
     primer_mito_id: Optional[str] = None
@@ -650,7 +707,13 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
         if primer_mito_id is None:
             primer_mito_id = mito_id
         for media in mito.multimedia:
-            _upsert_multimedia(session, media, "MitoLeyenda", {"titulo": mito.titulo})
+            _upsert_multimedia(
+                session,
+                media,
+                "MitoLeyenda",
+                {"titulo": mito.titulo},
+                entity_ficha_id=mito_id,
+            )
 
     # 12. Chunks de fichas sin autor: se cuelgan de la entidad principal disponible.
     if autor is None and ficha.chunks:

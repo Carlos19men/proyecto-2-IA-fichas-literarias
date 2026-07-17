@@ -160,6 +160,104 @@ def upsert_chunks_for_document(
     return total
 
 
+_ENTITY_LABELS = frozenset({"Autor", "Obra", "Revista", "Antologia", "MitoLeyenda"})
+
+
+def link_document_to_entity(
+    session: Session,
+    doc_id: str,
+    entity_label: str,
+    entity_ficha_id: str,
+) -> bool:
+    """
+    Cierra el flujo de ingesta: vincula un DocumentoPDF ya indexado
+    a la entidad literaria creada al guardar la ficha.
+
+    Crea/asegura:
+      (DocumentoPDF)-[:REFERENCIA_A]->(Entidad)
+      (Multimedia)-[:REPRESENTA]->(DocumentoPDF)
+      (Multimedia)-[:ASOCIADA_A]->(Entidad)
+    """
+    if not doc_id or not entity_ficha_id or entity_label not in _ENTITY_LABELS:
+        return False
+
+    exists = session.run(
+        "MATCH (d:DocumentoPDF {doc_id: $doc_id}) RETURN d.doc_id AS id",
+        doc_id=doc_id,
+    ).single()
+    if not exists:
+        logger.warning(
+            "DocumentoPDF %s no existe en Neo4j; se omite REFERENCIA_A hacia %s/%s",
+            doc_id,
+            entity_label,
+            entity_ficha_id,
+        )
+        return False
+
+    session.run(
+        f"""
+        MATCH (d:DocumentoPDF {{doc_id: $doc_id}})
+        MATCH (e:{entity_label} {{fichaId: $fichaId}})
+        SET d.entity_label = $label, d.entity_ficha_id = $fichaId
+        MERGE (d)-[:REFERENCIA_A]->(e)
+        """,
+        doc_id=doc_id,
+        fichaId=entity_ficha_id,
+        label=entity_label,
+    )
+
+    media_id = f"MEDIA_{doc_id}"
+    enlace = f"/api/documentos/{doc_id}/archivo"
+    session.run(
+        f"""
+        MERGE (m:Multimedia {{enlace: $enlace}})
+        ON CREATE SET
+            m.fichaId = $mediaId,
+            m.tipo = 'pdf',
+            m.doc_id = $doc_id,
+            m.restriccion = 'privado'
+        ON MATCH SET
+            m.doc_id = $doc_id,
+            m.tipo = coalesce(m.tipo, 'pdf')
+        WITH m
+        MATCH (d:DocumentoPDF {{doc_id: $doc_id}})
+        MERGE (m)-[:REPRESENTA]->(d)
+        WITH m
+        MATCH (e:{entity_label} {{fichaId: $fichaId}})
+        MERGE (m)-[:ASOCIADA_A]->(e)
+        """,
+        enlace=enlace,
+        mediaId=media_id,
+        doc_id=doc_id,
+        fichaId=entity_ficha_id,
+    )
+    return True
+
+
+def persist_document_entity_link(
+    doc_id: str,
+    entity_label: str,
+    entity_ficha_id: str,
+) -> None:
+    """Persiste entity_* en Mongo para que un re-index conserve el vínculo."""
+    if not doc_id or not entity_ficha_id or entity_label not in _ENTITY_LABELS:
+        return
+    try:
+        from src.ingestion.pdf.repository import PdfRepository
+
+        PdfRepository().update_document(
+            doc_id,
+            entity_label=entity_label,
+            entity_ficha_id=entity_ficha_id,
+        )
+    except Exception as exc:  # noqa: BLE001 — best-effort; Neo4j ya quedó vinculado
+        logger.warning(
+            "No se pudo actualizar entity_* en Mongo para %s: %s",
+            doc_id,
+            exc,
+        )
+
+
 def index_document_in_neo4j(
     doc: PdfDocumentModel,
     chunks: List[PdfChunkModel],

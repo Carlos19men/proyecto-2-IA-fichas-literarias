@@ -50,11 +50,15 @@ services:
     env_file:
       - .env
     environment:
+      # Dentro del contenedor, localhost != host. Siempre usar el gateway del host.
+      # (El OLLAMA_BASE_URL del .env queda para scripts locales en el host.)
       - NEO4J_URI=bolt://neo4j:7687
       - MONGO_URI=mongodb://admin:letrascopio_secret_password@mongodb:27017/?authSource=admin
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - PDF_INGESTION_V2=${PDF_INGESTION_V2:-true}
       - PDF_TEMP_DIR=/tmp/pdf_worker
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - pdf_tmp:/tmp/pdf_worker
     networks:
@@ -82,9 +86,11 @@ services:
     environment:
       - NEO4J_URI=bolt://neo4j:7687
       - MONGO_URI=mongodb://admin:letrascopio_secret_password@mongodb:27017/?authSource=admin
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - PDF_INGESTION_V2=${PDF_INGESTION_V2:-true}
       - PDF_TEMP_DIR=/tmp/pdf_worker
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - pdf_tmp:/tmp/pdf_worker
     networks:

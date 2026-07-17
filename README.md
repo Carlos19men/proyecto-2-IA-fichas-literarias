@@ -57,6 +57,9 @@ El proyecto está construido sobre una arquitectura modular de tres capas totalm
 
 ## 🚀 Guía de Despliegue: Orden Cronológico de Ejecución
 
+> **Onboarding rápido del equipo:** checklist, comandos, variables y cómo coordinar Neo4j + frontend en [`docs/SETUP.md`](docs/SETUP.md).  
+> Cierre del flujo PDF↔ficha (PRO-31): [`docs/PRO31_CERRAR_FLUJO_INGESTA.md`](docs/PRO31_CERRAR_FLUJO_INGESTA.md).
+
 Sigue estos pasos en el orden exacto establecido para levantar los servicios, inyectar tus credenciales seguras, inicializar el esquema del grafo y conectarte visualmente a la base de datos.
 
 ### PASO 1: Configurar y Cargar las Credenciales (`.env`)
