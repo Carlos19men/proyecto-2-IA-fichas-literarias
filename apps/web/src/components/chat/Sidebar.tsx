@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
-import { MOCK_CONVERSATIONS } from "@/lib/mock-data";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ProfileMenu } from "@/components/ProfileMenu";
+import type { Conversation } from "@/lib/conversations";
 
 interface SidebarProps {
   conversations: Conversation[];
@@ -13,38 +13,59 @@ interface SidebarProps {
   onDeleteConv: (id: string) => void;
 }
 
-export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps) {
+export function Sidebar({
+  conversations,
+  activeConvId,
+  onSelectConv,
+  onNewConv,
+  onDeleteConv,
+}: SidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const router = useRouter();
 
-  const [conversations, setConversations] = useState(() =>
-    MOCK_CONVERSATIONS.map(c => ({ ...c, isPinned: false }))
-  );
-
+  // Pin es solo UI local (no está en el modelo Conversation todavía)
+  const [pinnedIds, setPinnedIds] = useState<Set<string>>(() => new Set());
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [titleOverrides, setTitleOverrides] = useState<Record<string, string>>({});
+
+  const visibleConversations = useMemo(() => {
+    const list = (conversations ?? []).map((c) => ({
+      ...c,
+      title: titleOverrides[c.id] ?? c.title,
+      isPinned: pinnedIds.has(c.id),
+    }));
+    return list.sort((a, b) => {
+      if (a.isPinned && !b.isPinned) return -1;
+      if (!a.isPinned && b.isPinned) return 1;
+      return 0;
+    });
+  }, [conversations, pinnedIds, titleOverrides]);
 
   const togglePin = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    setConversations((prev) => {
-      const idx = prev.findIndex((c) => c.id === id);
-      if (idx === -1) return prev;
-      const newConvs = [...prev];
-      const conv = { ...newConvs[idx], isPinned: !newConvs[idx].isPinned };
-      newConvs[idx] = conv;
-      return newConvs.sort((a, b) => {
-        if (a.isPinned && !b.isPinned) return -1;
-        if (!a.isPinned && b.isPinned) return 1;
-        return 0;
-      });
+    setPinnedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
   };
 
   const deleteConv = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    setConversations((prev) => prev.filter((c) => c.id !== id));
+    onDeleteConv(id);
+    setPinnedIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setTitleOverrides((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     if (activeConvId === id) {
       onNewConv();
     }
@@ -52,9 +73,7 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
 
   const renameConv = (id: string, newTitle: string) => {
     if (newTitle.trim()) {
-      setConversations((prev) =>
-        prev.map(c => c.id === id ? { ...c, title: newTitle.trim() } : c)
-      );
+      setTitleOverrides((prev) => ({ ...prev, [id]: newTitle.trim() }));
     }
     setRenamingId(null);
   };
@@ -78,10 +97,8 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
         height: "100%",
         transition: "width 0.25s ease, min-width 0.25s ease",
         overflow: "visible",
-        /* El popover usa position:fixed, así que no es afectado por overflow */
       }}
     >
-      {/* Logo + collapse toggle */}
       <div
         className="flex items-center justify-between px-4 py-4"
         style={{ borderBottom: "1px solid var(--color-border)", minHeight: 60 }}
@@ -120,24 +137,13 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
           title={collapsed ? "Expandir" : "Colapsar"}
         >
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            {collapsed ? (
-              <>
-                <line x1="3" y1="12" x2="21" y2="12" />
-                <line x1="3" y1="6" x2="21" y2="6" />
-                <line x1="3" y1="18" x2="21" y2="18" />
-              </>
-            ) : (
-              <>
-                <line x1="3" y1="12" x2="21" y2="12" />
-                <line x1="3" y1="6" x2="21" y2="6" />
-                <line x1="3" y1="18" x2="21" y2="18" />
-              </>
-            )}
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <line x1="3" y1="18" x2="21" y2="18" />
           </svg>
         </button>
       </div>
 
-      {/* New conversation button */}
       <div className="p-3" style={{ borderBottom: "1px solid var(--color-border)" }}>
         <button
           id="new-conv-btn"
@@ -166,7 +172,6 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
         </button>
       </div>
 
-      {/* Conversation list */}
       {!collapsed && (
         <nav className="flex-1 overflow-y-auto p-3 flex flex-col gap-1 relative">
           <p
@@ -180,7 +185,7 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
               onClick={(e) => { e.stopPropagation(); setMenuOpenId(null); }}
             />
           )}
-          {conversations.map((conv) => (
+          {visibleConversations.map((conv) => (
             <div
               key={conv.id}
               id={`conv-${conv.id}`}
@@ -251,7 +256,6 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
                 )}
               </div>
 
-              {/* Three dots menu */}
               {renamingId !== conv.id && (
                 <div style={{ flexShrink: 0, position: "relative" }}>
                   <button
@@ -280,7 +284,6 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
                     </svg>
                   </button>
 
-                  {/* Dropdown */}
                   {menuOpenId === conv.id && (
                     <div
                       className="z-20"
@@ -305,8 +308,8 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
                           togglePin(e, conv.id);
                           setMenuOpenId(null);
                         }}
-                        onMouseEnter={(e) => e.currentTarget.style.background = "var(--color-bg-secondary)"}
-                        onMouseLeave={(e) => e.currentTarget.style.background = "none"}
+                        onMouseEnter={(e) => { e.currentTarget.style.background = "var(--color-bg-secondary)"; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.background = "none"; }}
                         style={{
                           display: "flex",
                           alignItems: "center",
@@ -323,18 +326,8 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
                         }}
                       >
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          {conv.isPinned ? (
-                            <>
-                              <line x1="12" y1="17" x2="12" y2="22" />
-                              <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 11.24V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3v5.24a2 2 0 0 1-1.11 1.31l-1.78.9A2 2 0 0 0 5 15.24Z" />
-                              <line x1="2" y1="2" x2="22" y2="22" />
-                            </>
-                          ) : (
-                            <>
-                              <line x1="12" y1="17" x2="12" y2="22" />
-                              <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 11.24V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3v5.24a2 2 0 0 1-1.11 1.31l-1.78.9A2 2 0 0 0 5 15.24Z" />
-                            </>
-                          )}
+                          <line x1="12" y1="17" x2="12" y2="22" />
+                          <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 11.24V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3v5.24a2 2 0 0 1-1.11 1.31l-1.78.9A2 2 0 0 0 5 15.24Z" />
                         </svg>
                         {conv.isPinned ? "Desfijar" : "Fijar"}
                       </button>
@@ -345,8 +338,8 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
                           setRenameValue(conv.title);
                           setMenuOpenId(null);
                         }}
-                        onMouseEnter={(e) => e.currentTarget.style.background = "var(--color-bg-secondary)"}
-                        onMouseLeave={(e) => e.currentTarget.style.background = "none"}
+                        onMouseEnter={(e) => { e.currentTarget.style.background = "var(--color-bg-secondary)"; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.background = "none"; }}
                         style={{
                           display: "flex",
                           alignItems: "center",
@@ -373,8 +366,8 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
                           deleteConv(e, conv.id);
                           setMenuOpenId(null);
                         }}
-                        onMouseEnter={(e) => e.currentTarget.style.background = "var(--color-bg-secondary)"}
-                        onMouseLeave={(e) => e.currentTarget.style.background = "none"}
+                        onMouseEnter={(e) => { e.currentTarget.style.background = "var(--color-bg-secondary)"; }}
+                        onMouseLeave={(e) => { e.currentTarget.style.background = "none"; }}
                         style={{
                           display: "flex",
                           alignItems: "center",
@@ -405,7 +398,6 @@ export function Sidebar({ activeConvId, onSelectConv, onNewConv }: SidebarProps)
         </nav>
       )}
 
-      {/* Bottom — Profile Menu estilo Gemini */}
       <div
         className="p-3"
         style={{ borderTop: "1px solid var(--color-border)" }}

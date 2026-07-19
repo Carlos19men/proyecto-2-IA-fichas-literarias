@@ -1,4 +1,4 @@
-"""Proyección Neo4j para DocumentoPDF, Multimedia y Chunks."""
+"""Proyección Neo4j para DocumentoPDF, Multimedia y Chunks (PRO-32)."""
 
 from __future__ import annotations
 
@@ -8,11 +8,16 @@ from typing import Iterable, List, Optional
 
 from neo4j import Session
 
+from src.config import Config
 from src.database.connection import db
+from src.ingestion.embeddings import generar_embedding, texto_multimedia, validate_embedding
 from src.ingestion.pdf.models import PdfChunkModel, PdfDocumentModel
 from src.ingestion.pdf.utils import iter_batches
+from src.ingestion.schemas import Multimedia
 
 logger = logging.getLogger(__name__)
+
+_ENTITY_LABELS = frozenset({"Autor", "Obra", "Revista", "Antologia", "MitoLeyenda"})
 
 
 def _limpiar(props: dict) -> dict:
@@ -45,6 +50,7 @@ def upsert_documento_pdf(
         "n_chunks": n_chunks,
         "entity_label": doc.entity_label,
         "entity_ficha_id": doc.entity_ficha_id,
+        "entity_link_status": "confirmed" if (doc.entity_label and doc.entity_ficha_id) else "pending",
     })
     session.run(
         """
@@ -58,12 +64,13 @@ def upsert_documento_pdf(
 
     if doc.entity_label and doc.entity_ficha_id:
         label = doc.entity_label
-        if label in {"Autor", "Obra", "Revista", "Antologia", "MitoLeyenda"}:
+        if label in _ENTITY_LABELS:
             session.run(
                 f"""
                 MATCH (d:DocumentoPDF {{doc_id: $doc_id}})
                 MATCH (e:{label} {{fichaId: $fichaId}})
                 MERGE (d)-[:REFERENCIA_A]->(e)
+                SET d.entity_link_status = 'confirmed'
                 """,
                 doc_id=doc.doc_id,
                 fichaId=doc.entity_ficha_id,
@@ -80,6 +87,14 @@ def upsert_multimedia_pdf(
 ) -> str:
     media_id = f"MEDIA_{doc.doc_id}"
     enlace = f"/api/documentos/{doc.doc_id}/archivo"
+    media_stub = Multimedia(
+        enlace=enlace,
+        tipo="pdf",
+        restriccion="privado",
+        nombre=doc.nombre_original,
+        doc_id=doc.doc_id,
+    )
+    emb = generar_embedding(texto_multimedia(media_stub))
     props = _limpiar({
         "fichaId": media_id,
         "enlace": enlace,
@@ -87,6 +102,10 @@ def upsert_multimedia_pdf(
         "doc_id": doc.doc_id,
         "nombre": doc.nombre_original,
         "restriccion": "privado",
+        "embedding": emb,
+        "embedding_model": Config.OLLAMA_EMBEDDING_MODEL if emb else None,
+        "embedding_dimension": Config.EMBEDDING_DIMENSION if emb else None,
+        "embedding_version": Config.EMBEDDING_VERSION if emb else None,
     })
     session.run(
         """
@@ -104,7 +123,7 @@ def upsert_multimedia_pdf(
 
     label = entity_label or doc.entity_label
     ficha_id = entity_ficha_id or doc.entity_ficha_id
-    if label and ficha_id and label in {"Autor", "Obra", "Revista", "Antologia", "MitoLeyenda"}:
+    if label and ficha_id and label in _ENTITY_LABELS:
         session.run(
             f"""
             MATCH (m:Multimedia {{fichaId: $fichaId}})
@@ -117,17 +136,41 @@ def upsert_multimedia_pdf(
     return media_id
 
 
-def upsert_chunks_for_document(
+def replace_chunks_for_document(
     session: Session,
     doc: PdfDocumentModel,
     chunks: Iterable[PdfChunkModel],
     *,
     batch_size: int = 50,
 ) -> int:
-    total = 0
+    """
+    Reemplaza la proyección de chunks del documento de forma idempotente:
+    upsert de los actuales y DETACH DELETE de huérfanos del mismo doc_id
+    que ya no están en el set (si no tienen otro padre TIENE_CHUNK).
+    """
     chunk_list = list(chunks)
+    keep_ids = [ch.chunk_id for ch in chunk_list]
+
+    # Eliminar chunks del doc que ya no aplican y solo tienen este padre
+    session.run(
+        """
+        MATCH (d:DocumentoPDF {doc_id: $doc_id})-[:TIENE_CHUNK]->(c:Chunk)
+        WHERE NOT c.chunk_id IN $keep_ids
+        WITH c
+        OPTIONAL MATCH (other)-[:TIENE_CHUNK]->(c)
+        WHERE NOT other:DocumentoPDF OR other.doc_id <> $doc_id
+        WITH c, count(other) AS otros
+        WHERE otros = 0
+        DETACH DELETE c
+        """,
+        doc_id=doc.doc_id,
+        keep_ids=keep_ids or [""],
+    )
+
+    total = 0
     for batch in iter_batches(chunk_list, batch_size):
         for ch in batch:
+            emb = validate_embedding(ch.embedding)
             method = ch.method.value if hasattr(ch.method, "value") else ch.method
             props = _limpiar({
                 "chunk_id": ch.chunk_id,
@@ -141,7 +184,10 @@ def upsert_chunks_for_document(
                 "ocr_confidence": ch.ocr_confidence,
                 "texto_sha256": ch.texto_sha256,
                 "metadata": json.dumps(ch.metadata, ensure_ascii=False) if ch.metadata else None,
-                "embedding": ch.embedding,
+                "embedding": emb,
+                "embedding_model": Config.OLLAMA_EMBEDDING_MODEL if emb else None,
+                "embedding_dimension": Config.EMBEDDING_DIMENSION if emb else None,
+                "embedding_version": Config.EMBEDDING_VERSION if emb else None,
             })
             session.run(
                 """
@@ -160,7 +206,8 @@ def upsert_chunks_for_document(
     return total
 
 
-_ENTITY_LABELS = frozenset({"Autor", "Obra", "Revista", "Antologia", "MitoLeyenda"})
+# Compat alias
+upsert_chunks_for_document = replace_chunks_for_document
 
 
 def link_document_to_entity(
@@ -172,11 +219,6 @@ def link_document_to_entity(
     """
     Cierra el flujo de ingesta: vincula un DocumentoPDF ya indexado
     a la entidad literaria creada al guardar la ficha.
-
-    Crea/asegura:
-      (DocumentoPDF)-[:REFERENCIA_A]->(Entidad)
-      (Multimedia)-[:REPRESENTA]->(DocumentoPDF)
-      (Multimedia)-[:ASOCIADA_A]->(Entidad)
     """
     if not doc_id or not entity_ficha_id or entity_label not in _ENTITY_LABELS:
         return False
@@ -198,7 +240,9 @@ def link_document_to_entity(
         f"""
         MATCH (d:DocumentoPDF {{doc_id: $doc_id}})
         MATCH (e:{entity_label} {{fichaId: $fichaId}})
-        SET d.entity_label = $label, d.entity_ficha_id = $fichaId
+        SET d.entity_label = $label,
+            d.entity_ficha_id = $fichaId,
+            d.entity_link_status = 'confirmed'
         MERGE (d)-[:REFERENCIA_A]->(e)
         """,
         doc_id=doc_id,
@@ -210,14 +254,15 @@ def link_document_to_entity(
     enlace = f"/api/documentos/{doc_id}/archivo"
     session.run(
         f"""
-        MERGE (m:Multimedia {{enlace: $enlace}})
+        MERGE (m:Multimedia {{fichaId: $mediaId}})
         ON CREATE SET
-            m.fichaId = $mediaId,
+            m.enlace = $enlace,
             m.tipo = 'pdf',
             m.doc_id = $doc_id,
             m.restriccion = 'privado'
         ON MATCH SET
             m.doc_id = $doc_id,
+            m.enlace = coalesce(m.enlace, $enlace),
             m.tipo = coalesce(m.tipo, 'pdf')
         WITH m
         MATCH (d:DocumentoPDF {{doc_id: $doc_id}})
@@ -239,7 +284,7 @@ def persist_document_entity_link(
     entity_label: str,
     entity_ficha_id: str,
 ) -> None:
-    """Persiste entity_* en Mongo para que un re-index conserve el vínculo."""
+    """Persiste entity_* en Mongo; marca pending→confirmed con reintento best-effort."""
     if not doc_id or not entity_ficha_id or entity_label not in _ENTITY_LABELS:
         return
     try:
@@ -249,13 +294,28 @@ def persist_document_entity_link(
             doc_id,
             entity_label=entity_label,
             entity_ficha_id=entity_ficha_id,
+            entity_link_status="confirmed",
         )
-    except Exception as exc:  # noqa: BLE001 — best-effort; Neo4j ya quedó vinculado
+    except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "No se pudo actualizar entity_* en Mongo para %s: %s",
+            "No se pudo actualizar entity_* en Mongo para %s (queda pending): %s",
             doc_id,
             exc,
         )
+        try:
+            from src.database.connection import db as neo_db
+
+            if neo_db.driver:
+                with neo_db.driver.session() as session:
+                    session.run(
+                        """
+                        MATCH (d:DocumentoPDF {doc_id: $doc_id})
+                        SET d.entity_link_status = 'pending_mongo'
+                        """,
+                        doc_id=doc_id,
+                    )
+        except Exception:
+            pass
 
 
 def index_document_in_neo4j(
@@ -265,20 +325,33 @@ def index_document_in_neo4j(
     entity_label: Optional[str] = None,
     entity_ficha_id: Optional[str] = None,
 ) -> dict:
-    """Upsert completo DocumentoPDF + Multimedia + Chunks."""
+    """Upsert atómico DocumentoPDF + Multimedia + Chunks (execute_write)."""
     if not db.driver:
         raise RuntimeError("Neo4j no está disponible")
-    with db.driver.session() as session:
-        upsert_documento_pdf(session, doc, n_chunks=len(chunks))
+
+    missing_emb = sum(1 for c in chunks if validate_embedding(c.embedding) is None)
+    if chunks and missing_emb == len(chunks):
+        raise RuntimeError(
+            f"Ningún chunk de {doc.doc_id} tiene embedding válido; no se indexa."
+        )
+    if missing_emb:
+        logger.warning(
+            "Documento %s: %s/%s chunks sin embedding válido",
+            doc.doc_id,
+            missing_emb,
+            len(chunks),
+        )
+
+    def _work(tx: Session):
+        upsert_documento_pdf(tx, doc, n_chunks=len(chunks))
         media_id = upsert_multimedia_pdf(
-            session,
+            tx,
             doc,
             entity_label=entity_label,
             entity_ficha_id=entity_ficha_id,
         )
-        n = upsert_chunks_for_document(session, doc, chunks)
-        # Verificación mínima
-        count = session.run(
+        n = replace_chunks_for_document(tx, doc, chunks)
+        count = tx.run(
             """
             MATCH (d:DocumentoPDF {doc_id: $doc_id})-[:TIENE_CHUNK]->(c:Chunk)
             RETURN count(c) AS n
@@ -293,4 +366,7 @@ def index_document_in_neo4j(
                 len(chunks),
                 doc.doc_id,
             )
-        return {"media_id": media_id, "n_chunks": indexed}
+        return {"media_id": media_id, "n_chunks": indexed, "missing_embeddings": missing_emb}
+
+    with db.driver.session() as session:
+        return session.execute_write(_work)

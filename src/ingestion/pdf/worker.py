@@ -74,18 +74,53 @@ class PdfWorker:
                 self.process_job(job.job_id)
             except Exception as exc:
                 logger.error("Job %s falló: %s\n%s", job.job_id, exc, traceback.format_exc())
-                self.repo.update_job(
-                    job.job_id,
-                    estado=JobState.RETRY_WAIT,
-                    error=str(exc)[:2000],
-                    locked_by=None,
-                    locked_until=utcnow(),
-                )
-                self.repo.update_document(
-                    job.doc_id,
-                    estado=DocumentState.FAILED,
-                    last_error=str(exc)[:2000],
-                )
+                self._handle_job_failure(job.job_id, job.doc_id, exc)
+
+    def _handle_job_failure(self, job_id: str, doc_id: str, exc: Exception) -> None:
+        job = self.repo.get_job(job_id)
+        attempts = (job.attempts if job else 0) + 1
+        max_attempts = Config.PDF_JOB_MAX_ATTEMPTS
+        backoff = Config.PDF_JOB_RETRY_BACKOFF_SECONDS * min(attempts, 8)
+        from datetime import timedelta
+
+        if attempts >= max_attempts:
+            self.repo.update_job(
+                job_id,
+                estado=JobState.FAILED,
+                attempts=attempts,
+                error=str(exc)[:2000],
+                locked_by=None,
+                locked_until=None,
+            )
+            self.repo.update_document(
+                doc_id,
+                estado=DocumentState.FAILED,
+                last_error=f"Fallido tras {attempts} intentos: {exc}"[:2000],
+            )
+            logger.error("Job %s marcado FAILED tras %s intentos", job_id, attempts)
+            return
+
+        locked_until = utcnow() + timedelta(seconds=backoff)
+        self.repo.update_job(
+            job_id,
+            estado=JobState.RETRY_WAIT,
+            attempts=attempts,
+            error=str(exc)[:2000],
+            locked_by=None,
+            locked_until=locked_until,
+        )
+        self.repo.update_document(
+            doc_id,
+            estado=DocumentState.FAILED,
+            last_error=str(exc)[:2000],
+        )
+        logger.warning(
+            "Job %s en RETRY_WAIT intento %s/%s backoff=%ss",
+            job_id,
+            attempts,
+            max_attempts,
+            backoff,
+        )
 
     def process_job(self, job_id: str) -> None:
         job = self.repo.get_job(job_id)
@@ -124,6 +159,18 @@ class PdfWorker:
             self.repo.heartbeat_job(job_id, self.worker_id)
             self.repo.update_job(job_id, estado=JobState.EMBEDDING)
             chunks = self._embed_chunks(job_id, doc.doc_id, chunks)
+            missing = sum(1 for c in chunks if not c.embedding)
+            if chunks and missing == len(chunks):
+                raise RuntimeError(
+                    f"Embeddings obligatorios ausentes para todos los chunks de {doc.doc_id}"
+                )
+            if missing:
+                logger.warning(
+                    "doc=%s: %s/%s chunks sin embedding; se indexará con advertencia",
+                    doc.doc_id,
+                    missing,
+                    len(chunks),
+                )
 
             self.repo.heartbeat_job(job_id, self.worker_id)
             self.repo.update_job(job_id, estado=JobState.INDEXING)

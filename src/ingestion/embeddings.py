@@ -1,102 +1,119 @@
 """
-Módulo de generación de embeddings con LangChain + Ollama (nomic-embed-text, 768 dims).
+Generación centralizada de embeddings (Ollama nomic-embed-text, 768 dims).
 
-Puebla los campos `embedding` de CriticaSchema, AutorSchema y MultimediaSchema
-directamente en el objeto FichaLiterariaSchema antes de guardarlo en Neo4j.
-
-Cambios vs versión anterior:
-- Usa un singleton de OllamaEmbeddings (LangChain) para evitar recrear el cliente
-  en cada llamada.
-- Usa `embed_documents()` en lote cuando hay múltiples textos del mismo tipo,
-  reduciendo el overhead de conexión HTTP con Ollama.
-- Usa `embed_query()` para textos individuales de consulta (semánticamente distinto).
+Contrato PRO-32:
+- Prefijos nomic: search_document: / search_query:
+- Validación de dimensión y valores finitos
+- Textos semánticos consistentes (incluye nombre del autor; multimedia sin URL sola)
+- Batch para críticas, obras, chunks y entidades auxiliares
 """
 
+from __future__ import annotations
+
 import logging
-from typing import List, Optional
+import math
+from typing import List, Optional, Sequence
 
 from langchain_ollama import OllamaEmbeddings
 
 from src.config import Config
-from src.ingestion.schemas import FichaLiterariaSchema, ChunkSchema, CriticaSchema, Multimedia
+from src.ingestion.schemas import (
+    AgrupacionSchema,
+    AntologiaSchema,
+    AutorSchema,
+    CriticaSchema,
+    FichaLiterariaSchema,
+    MitoLeyendaSchema,
+    Multimedia,
+    ObraSchema,
+    RevistaSchema,
+)
 
 logger = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# Singleton de OllamaEmbeddings (LangChain)
-# ---------------------------------------------------------------------------
 
 _embeddings_client: Optional[OllamaEmbeddings] = None
 
 
 def get_embeddings_client() -> OllamaEmbeddings:
-    """
-    Retorna (o crea) el cliente singleton de OllamaEmbeddings.
-    Se inicializa con lazy-loading para no fallar al importar si Ollama no está up.
-    """
     global _embeddings_client
     if _embeddings_client is None:
-        import os
-        modelo = os.getenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
+        modelo = Config.OLLAMA_EMBEDDING_MODEL
         _embeddings_client = OllamaEmbeddings(
             model=modelo,
             base_url=Config.OLLAMA_BASE_URL,
         )
-        logger.info("OllamaEmbeddings (LangChain) inicializado: %s en %s", modelo, Config.OLLAMA_BASE_URL)
+        logger.info(
+            "OllamaEmbeddings inicializado: %s en %s (dim=%s, ver=%s)",
+            modelo,
+            Config.OLLAMA_BASE_URL,
+            Config.EMBEDDING_DIMENSION,
+            Config.EMBEDDING_VERSION,
+        )
     return _embeddings_client
 
 
-# ---------------------------------------------------------------------------
-# Funciones de generación individual
-# ---------------------------------------------------------------------------
+def validate_embedding(vector: Optional[Sequence[float]]) -> Optional[List[float]]:
+    """Acepta solo vectores de la dimensión esperada con valores finitos."""
+    if vector is None:
+        return None
+    expected = Config.EMBEDDING_DIMENSION
+    if len(vector) != expected:
+        logger.warning("Embedding con dimensión %s (esperada %s)", len(vector), expected)
+        return None
+    out: List[float] = []
+    for v in vector:
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(fv):
+            return None
+        out.append(fv)
+    return out
 
-def generar_embedding(texto: str) -> Optional[List[float]]:
-    """
-    Genera un vector de 768 dimensiones para el texto dado usando LangChain.
-    Usa `embed_query()` — apropiado para textos individuales de descripción.
-    Retorna None si el texto está vacío o si Ollama no está disponible.
-    """
+
+def embedding_meta() -> dict:
+    return {
+        "embedding_model": Config.OLLAMA_EMBEDDING_MODEL,
+        "embedding_dimension": Config.EMBEDDING_DIMENSION,
+        "embedding_version": Config.EMBEDDING_VERSION,
+    }
+
+
+def generar_embedding(texto: str, *, as_query: bool = False) -> Optional[List[float]]:
     if not texto or not texto.strip():
         return None
+    prefix = Config.EMBEDDING_PREFIX_QUERY if as_query else Config.EMBEDDING_PREFIX_DOCUMENT
     try:
         cliente = get_embeddings_client()
-        return cliente.embed_query(texto)
+        raw = cliente.embed_query(f"{prefix}{texto.strip()}")
+        return validate_embedding(raw)
     except Exception as e:
         logger.warning("No se pudo generar embedding: %s", e)
         print(f"⚠️  No se pudo generar embedding: {e}")
         return None
 
 
-def generar_embeddings_batch(textos: List[str]) -> List[Optional[List[float]]]:
-    """
-    Genera embeddings en lote (batch) usando `embed_documents()` de LangChain.
-    Más eficiente que llamar `generar_embedding()` N veces cuando hay múltiples
-    textos del mismo tipo (ej.: todas las críticas de un autor).
-
-    Args:
-        textos: Lista de strings. Los vacíos o None se omiten y devuelven None.
-
-    Returns:
-        Lista de vectores en el mismo orden que `textos`.
-        Las posiciones con texto vacío retornan None.
-    """
+def generar_embeddings_batch(
+    textos: List[str],
+    *,
+    as_query: bool = False,
+) -> List[Optional[List[float]]]:
     if not textos:
         return []
 
-    # Índices con texto válido
+    prefix = Config.EMBEDDING_PREFIX_QUERY if as_query else Config.EMBEDDING_PREFIX_DOCUMENT
     indices_validos = [(i, t) for i, t in enumerate(textos) if t and t.strip()]
     resultado: List[Optional[List[float]]] = [None] * len(textos)
-
     if not indices_validos:
         return resultado
 
     try:
         cliente = get_embeddings_client()
-        textos_validos = [t for _, t in indices_validos]
+        textos_validos = [f"{prefix}{t.strip()}" for _, t in indices_validos]
         vectores = cliente.embed_documents(textos_validos)
         for (i, _), vector in zip(indices_validos, vectores):
-            resultado[i] = vector
+            resultado[i] = validate_embedding(vector)
     except Exception as e:
         logger.warning("Error en embed_documents batch: %s", e)
         print(f"⚠️  Error en generación de embeddings en lote: {e}")
@@ -105,96 +122,161 @@ def generar_embeddings_batch(textos: List[str]) -> List[Optional[List[float]]]:
 
 
 # ---------------------------------------------------------------------------
-# Poblar embeddings en una FichaLiterariaSchema completa
+# Constructores de texto semántico
 # ---------------------------------------------------------------------------
 
+def texto_autor(autor: AutorSchema) -> str:
+    nombre = autor.nombre_completo or f"{autor.nombres} {autor.apellidos}".strip()
+    partes = [
+        nombre,
+        f"Seudónimo: {autor.seudonimo}" if autor.seudonimo else "",
+        autor.tematica_principal or "",
+        autor.actividad_relevante or "",
+        autor.contexto_vivio or "",
+        f"Género: {autor.genero_principal}" if autor.genero_principal else "",
+    ]
+    return " ".join(p for p in partes if p).strip()
+
+
+def texto_obra(obra: ObraSchema) -> str:
+    partes = [
+        obra.titulo,
+        obra.genero or "",
+        obra.descripcion or "",
+        f"Editorial: {obra.editorial}" if obra.editorial else "",
+    ]
+    return " ".join(p for p in partes if p).strip()
+
+
+def texto_critica(critica: CriticaSchema) -> str:
+    partes = [
+        critica.titulo,
+        f"de {critica.autor}" if critica.autor else "",
+        critica.descripcion_resumen or "",
+        critica.tipo or "",
+    ]
+    return " ".join(p for p in partes if p).strip()
+
+
+def texto_multimedia(media: Multimedia) -> str:
+    """Texto semántico: nombre/tipo/restricción. Nunca solo URL."""
+    nombre = getattr(media, "nombre", None) or ""
+    # Inferir nombre desde enlace si parece archivo local
+    enlace = media.enlace or ""
+    if not nombre and enlace:
+        # Usar basename solo como etiqueta, no la URL completa
+        nombre = enlace.rstrip("/").split("/")[-1]
+        if nombre.startswith("api") or len(nombre) > 80:
+            nombre = ""
+    partes = [
+        media.tipo or "recurso",
+        nombre,
+        f"acceso {media.restriccion}" if media.restriccion else "",
+        f"doc {media.doc_id}" if media.doc_id else "",
+    ]
+    return " ".join(p for p in partes if p).strip()
+
+
+def texto_mito(mito: MitoLeyendaSchema) -> str:
+    partes = [
+        mito.titulo,
+        mito.comunidad_creadora or "",
+        mito.tema_principal or "",
+        mito.descripcion or "",
+        (mito.texto_completo or "")[:800],
+    ]
+    return " ".join(p for p in partes if p).strip()
+
+
+def texto_revista(revista: RevistaSchema) -> str:
+    partes = [revista.titulo, revista.descripcion or "", revista.secciones or ""]
+    return " ".join(p for p in partes if p).strip()
+
+
+def texto_antologia(antologia: AntologiaSchema) -> str:
+    partes = [antologia.titulo, antologia.genero or "", antologia.descripcion or ""]
+    return " ".join(p for p in partes if p).strip()
+
+
+def texto_agrupacion(ag: AgrupacionSchema) -> str:
+    partes = [ag.nombre, ag.caracteristica_general or "", ag.actividades or ""]
+    return " ".join(p for p in partes if p).strip()
+
+
+# Aliases internos usados por poblar_embeddings
+_texto_autor_from_ficha = None  # placeholder; usar texto_autor
+
+
 def poblar_embeddings(ficha: FichaLiterariaSchema) -> FichaLiterariaSchema:
-    """
-    Recorre la ficha literaria y asigna embeddings a:
-    - Cada CriticaSchema (usa titulo + descripcion_resumen) — en batch
-    - AutorSchema (usa tematica_principal + actividad_relevante + contexto_vivio)
-    - Cada Multimedia en autor, obras, agrupaciones, revistas, antologías y mitos
-
-    Modifica el objeto en el lugar y lo retorna.
-    Usa `embed_documents()` (LangChain) en batch para críticas y obras,
-    reduciendo el número de llamadas HTTP a Ollama.
-    """
-    print("🧮 Generando embeddings con LangChain + Ollama...")
-
+    print("🧮 Generando embeddings (PRO-32 / nomic prefijado)...")
+    meta = embedding_meta()
     autor = ficha.autor
 
-    # 1. Embeddings de Críticas del autor — BATCH
     if autor is not None and autor.criticas:
-        textos_criticas = [_texto_critica(c) for c in autor.criticas]
-        vectores_criticas = generar_embeddings_batch(textos_criticas)
-        for critica, vector in zip(autor.criticas, vectores_criticas):
+        vectores = generar_embeddings_batch([texto_critica(c) for c in autor.criticas])
+        for critica, vector in zip(autor.criticas, vectores):
             critica.embedding = vector
 
-    # 2. Embedding del Autor — individual
     if autor is not None:
-        texto_autor = _texto_autor(ficha)
-        if texto_autor.strip():
-            autor.embedding = generar_embedding(texto_autor)  # type: ignore[attr-defined]
-
-        # 3. Embeddings de multimedia del autor — individual (URLs de enlace)
+        autor.embedding = generar_embedding(texto_autor(autor))
         for media in autor.multimedia:
-            media.embedding = generar_embedding(media.enlace)
+            media.embedding = generar_embedding(texto_multimedia(media))
 
-        # 4. Embeddings de Obras y su multimedia — BATCH para obras
         if autor.obras:
-            textos_obras = [
-                f"{obra.titulo}. {obra.descripcion or ''}".strip()
-                for obra in autor.obras
-            ]
-            vectores_obras = generar_embeddings_batch(textos_obras)
-            for obra, vector in zip(autor.obras, vectores_obras):
+            vectores = generar_embeddings_batch([texto_obra(o) for o in autor.obras])
+            for obra, vector in zip(autor.obras, vectores):
                 obra.embedding = vector
                 for media in obra.multimedia:
-                    media.embedding = generar_embedding(media.enlace)
+                    media.embedding = generar_embedding(texto_multimedia(media))
 
-    # 5. Agrupaciones — sin embedding por ahora
-    for agrupacion in ficha.agrupaciones:
-        pass
+    # Agrupaciones / revistas / antologías / mitos
+    if ficha.agrupaciones:
+        vectores = generar_embeddings_batch([texto_agrupacion(a) for a in ficha.agrupaciones])
+        for ag, vector in zip(ficha.agrupaciones, vectores):
+            setattr(ag, "embedding", vector)
 
-    # 6. Revistas — multimedia
     for revista in ficha.revistas:
+        setattr(revista, "embedding", generar_embedding(texto_revista(revista)))
         for media in revista.multimedia:
-            media.embedding = generar_embedding(media.enlace)
+            media.embedding = generar_embedding(texto_multimedia(media))
 
-    # 7. Antologías — multimedia
     for antologia in ficha.antologias:
+        setattr(antologia, "embedding", generar_embedding(texto_antologia(antologia)))
         for media in antologia.multimedia:
-            media.embedding = generar_embedding(media.enlace)
+            media.embedding = generar_embedding(texto_multimedia(media))
 
-    # 8. Mitos y Leyendas — multimedia
-    for mito in ficha.mitos_leyendas:
-        for media in mito.multimedia:
-            media.embedding = generar_embedding(media.enlace)
+    if ficha.mitos_leyendas:
+        vectores = generar_embeddings_batch([texto_mito(m) for m in ficha.mitos_leyendas])
+        for mito, vector in zip(ficha.mitos_leyendas, vectores):
+            setattr(mito, "embedding", vector)
+            for media in mito.multimedia:
+                media.embedding = generar_embedding(texto_multimedia(media))
 
-    # 9. Embeddings de chunks
-    for chunk in ficha.chunks:
-        chunk.embedding = generar_embedding(chunk.texto)
+    if ficha.chunks:
+        textos = [c.texto for c in ficha.chunks]
+        # Batch por EMBEDDING_BATCH_SIZE
+        batch_size = max(1, Config.EMBEDDING_BATCH_SIZE)
+        all_vecs: List[Optional[List[float]]] = []
+        for i in range(0, len(textos), batch_size):
+            all_vecs.extend(generar_embeddings_batch(textos[i : i + batch_size]))
+        for chunk, vector in zip(ficha.chunks, all_vecs):
+            chunk.embedding = vector
 
-    print("✅ Embeddings generados correctamente con LangChain.")
+    # Adjuntar meta en nodos que lo soporten vía atributos dinámicos
+    for obj in [autor] if autor else []:
+        for k, v in meta.items():
+            setattr(obj, k, v)
+
+    print("✅ Embeddings generados (batch + validación de dimensión).")
     return ficha
 
 
-# ---------------------------------------------------------------------------
-# Helpers para construir el texto de cada entidad
-# ---------------------------------------------------------------------------
-
+# Compat helpers for older imports
 def _texto_critica(critica: CriticaSchema) -> str:
-    partes = [critica.titulo, critica.descripcion_resumen or ""]
-    return " ".join(p for p in partes if p)
+    return texto_critica(critica)
 
 
 def _texto_autor(ficha: FichaLiterariaSchema) -> str:
-    a = ficha.autor
-    if a is None:
+    if ficha.autor is None:
         return ""
-    partes = [
-        a.tematica_principal or "",
-        a.actividad_relevante or "",
-        a.contexto_vivio or "",
-    ]
-    return " ".join(p for p in partes if p)
+    return texto_autor(ficha.autor)

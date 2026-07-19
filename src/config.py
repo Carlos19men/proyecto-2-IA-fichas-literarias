@@ -16,6 +16,10 @@ class Config:
     OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
     OLLAMA_EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
+    EMBEDDING_DIMENSION = int(os.getenv("EMBEDDING_DIMENSION", "768"))
+    EMBEDDING_VERSION = os.getenv("EMBEDDING_VERSION", "v2-nomic-prefixed")
+    EMBEDDING_PREFIX_DOCUMENT = os.getenv("EMBEDDING_PREFIX_DOCUMENT", "search_document: ")
+    EMBEDDING_PREFIX_QUERY = os.getenv("EMBEDDING_PREFIX_QUERY", "search_query: ")
 
     # MongoDB / GridFS
     MONGO_URI = os.getenv(
@@ -41,3 +45,8 @@ class Config:
     CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1000"))
     CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "200"))
     EMBEDDING_BATCH_SIZE = int(os.getenv("EMBEDDING_BATCH_SIZE", "32"))
+    PDF_JOB_MAX_ATTEMPTS = int(os.getenv("PDF_JOB_MAX_ATTEMPTS", "5"))
+    PDF_JOB_RETRY_BACKOFF_SECONDS = int(os.getenv("PDF_JOB_RETRY_BACKOFF_SECONDS", "30"))
+    SEARCH_RRF_K = int(os.getenv("SEARCH_RRF_K", "60"))
+    SEARCH_TOP_K = int(os.getenv("SEARCH_TOP_K", "12"))
+    SEARCH_ENRICH_TOP_N = int(os.getenv("SEARCH_ENRICH_TOP_N", "3"))

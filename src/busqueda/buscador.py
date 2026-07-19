@@ -68,15 +68,94 @@ INDICES_VECTORIALES = [
     ("index_criticas_vector", "Critica"),
     ("index_multimedia_vector", "Multimedia"),
     ("index_chunks_vector", "Chunk"),
+    ("index_mitos_vector", "MitoLeyenda"),
+    ("index_revistas_vector", "Revista"),
+    ("index_antologias_vector", "Antologia"),
+    ("index_agrupaciones_vector", "Agrupacion"),
 ]
 
 # Caracteres especiales de Lucene que deben escaparse
 _LUCENE_ESPECIALES = set(r'+-&|!(){}[]^"~*?:\/')
 
+# Pesos RRF por tipo según intención detectada
+_INTENT_WEIGHTS = {
+    "identidad": {"Autor": 1.4, "Obra": 1.0, "Chunk": 0.8, "Critica": 0.9},
+    "obra": {"Obra": 1.4, "Autor": 1.0, "Chunk": 1.0, "Critica": 1.1},
+    "contenido": {"Chunk": 1.5, "DocumentoPDF": 1.2, "Obra": 1.0, "Autor": 0.9},
+    "general": {"Chunk": 1.1, "Autor": 1.0, "Obra": 1.0, "Critica": 1.0},
+}
+
 
 def _escapar_lucene(texto: str) -> str:
     """Escapa caracteres especiales de Lucene en la consulta."""
     return "".join(f"\\{c}" if c in _LUCENE_ESPECIALES else c for c in texto)
+
+
+def detectar_intencion(query: str) -> str:
+    """Heurística ligera: identidad / obra / contenido documental / general."""
+    q = (query or "").lower()
+    if any(w in q for w in ("protagonista", "página", "pagina", "capítulo", "capitulo", "extracto", "cita", "texto del", "en el libro", "pdf")):
+        return "contenido"
+    if any(w in q for w in ("obra", "novela", "poemario", "cuento", "título", "titulo", "publicó", "publico")):
+        return "obra"
+    if any(w in q for w in ("quién es", "quien es", "biografía", "biografia", "nació", "nacio", "autor")):
+        return "identidad"
+    return "general"
+
+
+def _resultado_key(r: Dict[str, Any]) -> str:
+    nodo = r.get("nodo") or {}
+    tipo = r.get("tipo") or "?"
+    rid = (
+        nodo.get("chunk_id")
+        or nodo.get("fichaId")
+        or nodo.get("doc_id")
+        or nodo.get("titulo")
+        or nodo.get("nombres")
+        or id(nodo)
+    )
+    return f"{tipo}:{rid}"
+
+
+def fusionar_rrf(
+    listas: List[List[Dict[str, Any]]],
+    *,
+    k: Optional[int] = None,
+    intent: str = "general",
+    top_k: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Reciprocal Rank Fusion entre listas (p. ej. fulltext y vectorial).
+    score_rrf = sum_i weight(tipo) / (k + rank_i)
+    """
+    k = k if k is not None else Config.SEARCH_RRF_K
+    top_k = top_k if top_k is not None else Config.SEARCH_TOP_K
+    weights = _INTENT_WEIGHTS.get(intent) or _INTENT_WEIGHTS["general"]
+    scores: Dict[str, float] = {}
+    best: Dict[str, Dict[str, Any]] = {}
+
+    for results in listas:
+        for rank, r in enumerate(results, start=1):
+            key = _resultado_key(r)
+            tipo = r.get("tipo") or ""
+            w = float(weights.get(tipo, 1.0))
+            scores[key] = scores.get(key, 0.0) + w * (1.0 / (k + rank))
+            prev = best.get(key)
+            if prev is None or (r.get("score") or 0) > (prev.get("score") or 0):
+                best[key] = dict(r)
+
+    fused: List[Dict[str, Any]] = []
+    for key, rrf in sorted(scores.items(), key=lambda x: x[1], reverse=True):
+        item = best[key]
+        item = dict(item)
+        item["score_raw"] = item.get("score")
+        item["score"] = rrf
+        item["fuente"] = "rrf"
+        item["intent"] = intent
+        fused.append(item)
+        if len(fused) >= top_k * 2:
+            break
+    return fused
 
 
 class GraphRAGSearcher:
@@ -188,28 +267,150 @@ class GraphRAGSearcher:
 
         return resultados
 
+    def _embedding_consulta(self, query: str) -> Optional[List[float]]:
+        from src.ingestion.embeddings import generar_embedding
+
+        try:
+            executor = ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(generar_embedding, query, as_query=True)
+            try:
+                return future.result(timeout=_OLLAMA_REQUEST_TIMEOUT)
+            finally:
+                executor.shutdown(wait=False)
+        except FuturesTimeoutError:
+            logger.warning("Generación de embedding superó %ds.", _OLLAMA_REQUEST_TIMEOUT)
+            return None
+        except Exception as e:
+            logger.error("Error al generar embedding de consulta: %s", e)
+            return None
+
+    def _buscar_chunks_de_documento(
+        self,
+        session,
+        doc_id: str,
+        query_embedding: List[float],
+        *,
+        limit: int = 6,
+    ) -> List[Dict[str, Any]]:
+        """Búsqueda vectorial acotada a un DocumentoPDF concreto."""
+        try:
+            # Neo4j 5.15 community: filtrar el índice global (no hay vector.similarity.cosine)
+            records = session.run(
+                """
+                CALL db.index.vector.queryNodes('index_chunks_vector', $k, $embedding)
+                YIELD node, score
+                WITH node, score
+                WHERE node.doc_id = $doc_id
+                RETURN node, score
+                ORDER BY score DESC
+                LIMIT $limit
+                """,
+                k=max(limit * 100, 400),
+                embedding=query_embedding,
+                doc_id=doc_id,
+                limit=limit,
+            )
+            out = []
+            for record in records:
+                nodo = dict(record["node"])
+                nodo.pop("embedding", None)
+                out.append({
+                    "nodo": nodo,
+                    "tipo": "Chunk",
+                    "score": float(record["score"]) + 1.0,  # boost vs hits globales
+                    "fuente": "vectorial_doc",
+                })
+            if out:
+                return out
+
+            # Fallback: primeros chunks narrativos del libro (salta portadillas Google)
+            rows = session.run(
+                """
+                MATCH (d:DocumentoPDF {doc_id: $doc_id})-[:TIENE_CHUNK]->(c:Chunk)
+                WHERE c.page_start IS NOT NULL AND c.page_start >= 10
+                  AND size(coalesce(c.texto, '')) > 80
+                RETURN c AS node, 0.5 AS score
+                ORDER BY c.page_start, c.order
+                LIMIT $limit
+                """,
+                doc_id=doc_id,
+                limit=limit,
+            )
+            for record in rows:
+                nodo = dict(record["node"])
+                nodo.pop("embedding", None)
+                out.append({
+                    "nodo": nodo,
+                    "tipo": "Chunk",
+                    "score": 1.2,
+                    "fuente": "fallback_doc",
+                })
+            return out
+        except Exception as e:
+            logger.warning("Error buscando chunks de doc %s: %s", doc_id, e)
+            return []
+
+    def _docs_vinculados_a_obras(
+        self,
+        session,
+        resultados: List[Dict[str, Any]],
+        query: str,
+    ) -> List[str]:
+        """Resuelve doc_id de PDFs ligados a obras mencionadas o rankeadas."""
+        doc_ids: List[str] = []
+        ficha_ids = []
+        for r in resultados:
+            if r.get("tipo") == "Obra":
+                fid = (r.get("nodo") or {}).get("fichaId")
+                if fid:
+                    ficha_ids.append(fid)
+            if r.get("tipo") == "Chunk":
+                did = (r.get("nodo") or {}).get("doc_id")
+                if did and did not in doc_ids:
+                    doc_ids.append(did)
+
+        # Obras cuyo título aparece en la pregunta
+        qlow = (query or "").lower()
+        try:
+            for rec in session.run(
+                """
+                MATCH (o:Obra)
+                WHERE o.titulo IS NOT NULL AND size(o.titulo) > 4
+                RETURN o.fichaId AS fid, o.titulo AS titulo
+                LIMIT 50
+                """
+            ):
+                titulo = (rec["titulo"] or "").lower()
+                if titulo and titulo in qlow:
+                    ficha_ids.append(rec["fid"])
+        except Exception as e:
+            logger.warning("Error resolviendo obras por título: %s", e)
+
+        if ficha_ids:
+            try:
+                for rec in session.run(
+                    """
+                    MATCH (d:DocumentoPDF)-[:REFERENCIA_A]->(o:Obra)
+                    WHERE o.fichaId IN $fids
+                    RETURN DISTINCT d.doc_id AS doc_id
+                    """,
+                    fids=list(set(ficha_ids)),
+                ):
+                    if rec["doc_id"] and rec["doc_id"] not in doc_ids:
+                        doc_ids.append(rec["doc_id"])
+            except Exception as e:
+                logger.warning("Error resolviendo DocumentoPDF de obras: %s", e)
+        return doc_ids
+
     # ─── Búsqueda vectorial ───────────────────────────────────────
 
     def _buscar_vectorial(self, session, query: str, limit: int = 5) -> List[Dict[str, Any]]:
         """
-        Genera el embedding de la consulta del usuario y busca
+        Genera el embedding de la consulta (prefijo search_query:) y busca
         los nodos más similares en los índices vectoriales de Neo4j.
         """
-        if not self.embeddings:
-            return []
-
-        try:
-            executor = ThreadPoolExecutor(max_workers=1)
-            future = executor.submit(self.embeddings.embed_query, query)
-            try:
-                query_embedding = future.result(timeout=_OLLAMA_REQUEST_TIMEOUT)
-            finally:
-                executor.shutdown(wait=False)
-        except FuturesTimeoutError:
-            logger.warning("Generación de embedding superó %ds; omitiendo búsqueda vectorial.", _OLLAMA_REQUEST_TIMEOUT)
-            return []
-        except Exception as e:
-            logger.error("Error al generar embedding de consulta: %s", e)
+        query_embedding = self._embedding_consulta(query)
+        if not query_embedding:
             return []
 
         resultados = []
@@ -230,9 +431,11 @@ class GraphRAGSearcher:
                 for record in records:
                     nodo = dict(record["node"])
                     nodo.pop("embedding", None)
+                    labels = list(record["labels"] or [])
+                    tipo = label if label in labels else (labels[0] if labels else label)
                     resultados.append({
                         "nodo": nodo,
-                        "tipo": label,
+                        "tipo": tipo,
                         "score": record["score"],
                         "fuente": "vectorial",
                     })
@@ -264,17 +467,22 @@ corrientes literarias, revistas, agrupaciones y mitos/leyendas de la región.
 
 REGLAS:
 - Responde en español, de forma clara y cálida.
-- Usa la información del contexto proporcionado como base principal.
-- Si el contexto contiene datos de un autor (nombre, fechas, lugar, género), SIEMPRE preséntalo aunque sea brevemente.
-- Solo di que "no tienes información" si el contexto está completamente vacío o no contiene ningún dato del tema preguntado.
-- Si el contexto tiene datos parciales (por ejemplo, nombre y fechas pero sin obras), preséntalo y menciona que los detalles adicionales (obras, críticas) aún no están disponibles en la base de datos.
-- Menciona nombres completos, fechas y lugares cuando estén disponibles en el contexto.
-- No repitas la pregunta del usuario en tu respuesta.
-- Sé conciso pero informativo (2-4 párrafos máximo)."""),
-            ("human", """Historial de conversación:
+- Usa SOLO el "Contexto recuperado del grafo literario" como fuente de hechos.
+- El historial sirve para entender la conversación, NO para atribuir obras a autores.
+  No digas que una obra "no es de X" basándote en un autor mencionado antes.
+- Si hay FRAGMENTO(s) de un libro/PDF, úsalos como evidencia primaria (personajes, hechos, citas)
+  e indica la página cuando aparezca. Responde la pregunta con esos fragmentos.
+- Si el contexto asocia una obra a un autor (p. ej. Celestino Peraza), usa ese vínculo;
+  no lo sustituyas por otro autor del historial.
+- Solo di que "no tienes información" o "no está en la base de datos" si el contexto
+  no tiene fragmentos ni datos relevantes al tema preguntado.
+- Si el contexto tiene datos parciales, preséntalos sin inventar.
+- Menciona nombres completos, fechas y lugares cuando estén en el contexto.
+- No repitas la pregunta del usuario. Sé conciso (2-4 párrafos máximo)."""),
+            ("human", """Historial de conversación (solo referencia dialogal):
 {historial}
 
-Contexto recuperado del grafo literario:
+Contexto recuperado del grafo literario (FUENTE DE VERDAD):
 {contexto}
 
 Pregunta del usuario: {query}"""),
@@ -354,15 +562,36 @@ Pregunta del usuario: {query}"""),
             }
 
         with self.db.driver.session() as session:
-            # 1. Ejecutar ambas búsquedas (secuenciales por limitación de driver síncrono)
+            intent = detectar_intencion(query)
+            print(f"-> Paso 0: Intención detectada: {intent}")
             print("-> Paso 1: Buscando coincidencias exactas (Full-Text)...")
             resultados_ft = self._buscar_fulltext(session, query, limit=5)
             print("-> Paso 2: Generando Embedding y buscando similitudes (Vectorial)...")
             resultados_vec = self._buscar_vectorial(session, query, limit=5)
 
-            # 2. Combinar, deduplicar y limitar chunks por documento
-            todos = resultados_ft + resultados_vec
-            unicos = self._deduplicar_resultados(todos)
+            # Ordenar por score real antes de RRF (los índices se concatenan sin orden global)
+            resultados_ft = sorted(resultados_ft, key=lambda x: float(x.get("score") or 0), reverse=True)
+            resultados_vec = sorted(resultados_vec, key=lambda x: float(x.get("score") or 0), reverse=True)
+
+            # Si la pregunta apunta a una obra con PDF, buscar chunks SOLO de ese libro
+            scoped: List[Dict[str, Any]] = []
+            docs = self._docs_vinculados_a_obras(session, resultados_ft + resultados_vec, query)
+            if docs and intent in {"contenido", "obra", "general"}:
+                emb = self._embedding_consulta(query)
+                if emb:
+                    for doc_id in docs[:2]:
+                        scoped.extend(
+                            self._buscar_chunks_de_documento(session, doc_id, emb, limit=6)
+                        )
+                    print(f"-> Paso 2b: Chunks acotados a libro(s): {len(scoped)} de {docs[:2]}")
+
+            # 2. Fusión RRF + deduplicación / diversidad por documento
+            fused = fusionar_rrf(
+                [resultados_ft, resultados_vec, scoped] if scoped else [resultados_ft, resultados_vec],
+                intent=intent,
+            )
+            max_chunks_doc = 5 if intent == "contenido" else 2
+            unicos = self._deduplicar_resultados(fused, max_chunks_por_doc=max_chunks_doc)[: Config.SEARCH_TOP_K]
 
             if not unicos:
                 return {
@@ -376,26 +605,66 @@ Pregunta del usuario: {query}"""),
                     "fuentes": [],
                 }
 
-            # 3. Tomar el resultado principal (mayor score)
-            principal = unicos[0]
-            tipo_principal = principal["tipo"]
-            nodo_principal = principal["nodo"]
-
-            # 4. Enriquecer según el tipo de nodo
+            # 3–4. Enriquecer: en preguntas de contenido priorizar chunks del libro
             print("-> Paso 3: Enriqueciendo la información encontrada...")
-            datos_enriquecidos = self._enriquecer_por_tipo(session, tipo_principal, nodo_principal)
-            # Si el principal no es chunk pero hay chunks relevantes, anexarlos al contexto
-            chunks_extra = [r for r in unicos[1:6] if r["tipo"] == "Chunk"]
-            if chunks_extra and "chunks" not in datos_enriquecidos:
-                datos_enriquecidos["chunks"] = [
-                    self._enriquecer_chunk(session, r["nodo"]) for r in chunks_extra
-                ]
-            metadata = construir_metadata_autor(datos_enriquecidos)
+            enrich_n = max(1, Config.SEARCH_ENRICH_TOP_N)
+            datos_enriquecidos: Dict[str, Any] = {}
+            chunks_ctx: List[Dict] = []
+            candidatos = unicos[:enrich_n]
+            if intent == "contenido":
+                # Primero chunks; la Obra solo aporta título/autor sin bio completa
+                candidatos = sorted(
+                    unicos[: max(enrich_n + 3, 6)],
+                    key=lambda r: 0 if r["tipo"] == "Chunk" else (1 if r["tipo"] == "Obra" else 2),
+                )[:enrich_n]
+
+            for cand in candidatos:
+                if intent == "contenido" and cand["tipo"] == "Obra":
+                    from src.busqueda.enriquecimiento import enriquecer_obra
+                    parcial = enriquecer_obra(session, cand["nodo"])
+                else:
+                    parcial = self._enriquecer_por_tipo(session, cand["tipo"], cand["nodo"])
+                if not datos_enriquecidos:
+                    datos_enriquecidos = parcial
+                else:
+                    for key in ("chunks", "obras", "criticas", "agrupaciones", "mitos", "multimedia"):
+                        if key in parcial:
+                            datos_enriquecidos.setdefault(key, [])
+                            if isinstance(parcial[key], list):
+                                datos_enriquecidos[key].extend(parcial[key])
+                    if parcial.get("obra") and not datos_enriquecidos.get("obra"):
+                        datos_enriquecidos["obra"] = parcial["obra"]
+                    if parcial.get("autor") and not datos_enriquecidos.get("autor"):
+                        datos_enriquecidos["autor"] = parcial["autor"]
+                if cand["tipo"] == "Chunk":
+                    chunks_ctx.append(self._enriquecer_chunk(session, cand["nodo"]))
+
+            extras = [r for r in unicos if r["tipo"] == "Chunk"]
+            for r in extras:
+                enc = self._enriquecer_chunk(session, r["nodo"])
+                # dedupe por chunk_id
+                cid = (enc.get("chunk") or {}).get("chunk_id") or enc.get("texto", "")[:40]
+                if not any(
+                    ((x.get("chunk") or {}).get("chunk_id") == cid) or (x is enc)
+                    for x in chunks_ctx
+                ):
+                    chunks_ctx.append(enc)
+            if chunks_ctx:
+                datos_enriquecidos["chunks"] = chunks_ctx[:6]
+
+            # Evitar tarjeta de autor ajeno en preguntas sobre el libro
+            metadata = None
+            if intent != "contenido":
+                metadata = construir_metadata_autor(datos_enriquecidos)
+            elif datos_enriquecidos.get("autor") and not chunks_ctx:
+                metadata = construir_metadata_autor(datos_enriquecidos)
 
             # 5. Formatear contexto y sintetizar respuesta
             contexto = formatear_contexto(datos_enriquecidos)
             print("-> Paso 4: Redactando respuesta con Inteligencia Artificial (por favor espera)...")
-            respuesta_texto = self._sintetizar_respuesta(query, contexto, history)
+            # Historial contaminaba atribuciones (p. ej. Jean Aristeguieta vs Peraza)
+            hist_para_llm = None if (intent == "contenido" and chunks_ctx) else history
+            respuesta_texto = self._sintetizar_respuesta(query, contexto, hist_para_llm)
 
             # 6. Generar preguntas relacionadas y fuentes citables
             preguntas = self._generar_preguntas_relacionadas(datos_enriquecidos)
@@ -408,12 +677,22 @@ Pregunta del usuario: {query}"""),
                 "metadata": metadata,
                 "relatedQuestions": preguntas,
                 "fuentes": fuentes,
+                "ranking_debug": {
+                    "intent": intent,
+                    "n_fulltext": len(resultados_ft),
+                    "n_vectorial": len(resultados_vec),
+                    "n_fused": len(unicos),
+                },
             }
 
     @staticmethod
-    def _deduplicar_resultados(todos: List[Dict]) -> List[Dict]:
+    def _deduplicar_resultados(
+        todos: List[Dict],
+        *,
+        max_chunks_por_doc: int = 2,
+    ) -> List[Dict]:
         """
-        Deduplica por fichaId/chunk_id/doc_id y limita a 2 chunks por documento
+        Deduplica por fichaId/chunk_id/doc_id y limita chunks por documento
         para que un PDF largo no desplace todas las demás fuentes.
         """
         vistos: set = set()
@@ -424,7 +703,7 @@ Pregunta del usuario: {query}"""),
             tipo = r["tipo"]
             if tipo == "Chunk":
                 doc_id = nodo.get("doc_id") or "sin_doc"
-                if chunks_por_doc.get(doc_id, 0) >= 2:
+                if chunks_por_doc.get(doc_id, 0) >= max_chunks_por_doc:
                     continue
                 key = nodo.get("chunk_id") or f"chunk:{nodo.get('order')}:{doc_id}"
                 if key in vistos:
@@ -448,30 +727,36 @@ Pregunta del usuario: {query}"""),
         for r in resultados:
             nodo = r["nodo"]
             tipo = r["tipo"]
+            doc_id = nodo.get("doc_id")
+            enlace = None
+            if doc_id:
+                enlace = f"/api/documentos/{doc_id}/archivo"
             if tipo == "Chunk":
                 fuentes.append({
                     "tipo": "Chunk",
-                    "doc_id": nodo.get("doc_id"),
+                    "doc_id": doc_id,
                     "nombre": nodo.get("source_file") or nodo.get("doc_id"),
                     "page_start": nodo.get("page_start"),
                     "page_end": nodo.get("page_end"),
                     "fragmento": (nodo.get("texto") or "")[:280],
                     "score": r.get("score"),
+                    "enlace": enlace,
                 })
             elif tipo == "DocumentoPDF":
                 fuentes.append({
                     "tipo": "DocumentoPDF",
-                    "doc_id": nodo.get("doc_id"),
+                    "doc_id": doc_id,
                     "nombre": nodo.get("nombre"),
                     "page_start": None,
                     "page_end": None,
                     "fragmento": None,
                     "score": r.get("score"),
+                    "enlace": enlace,
                 })
             else:
                 fuentes.append({
                     "tipo": tipo,
-                    "doc_id": nodo.get("doc_id"),
+                    "doc_id": doc_id,
                     "nombre": (
                         nodo.get("nombre")
                         or nodo.get("titulo")
@@ -482,14 +767,16 @@ Pregunta del usuario: {query}"""),
                     "page_end": None,
                     "fragmento": None,
                     "score": r.get("score"),
+                    "enlace": enlace,
                 })
         return fuentes
 
     def _enriquecer_chunk(self, session, nodo_chunk: dict) -> dict:
-        """Recupera DocumentoPDF padre, vecinos y entidad literaria relacionada."""
+        """Recupera DocumentoPDF o entidad ficha padre, vecinos y entidad literaria."""
         chunk = dict(nodo_chunk)
         chunk.pop("embedding", None)
         doc_id = chunk.get("doc_id")
+        chunk_id = chunk.get("chunk_id")
         documento = None
         vecinos = []
         entidad = None
@@ -525,6 +812,19 @@ Pregunta del usuario: {query}"""),
                         c = dict(row["c"])
                         c.pop("embedding", None)
                         vecinos.append(c)
+            elif chunk_id:
+                # Chunks de ficha (sin DocumentoPDF): padre Autor/Mito/Revista
+                rec = session.run(
+                    """
+                    MATCH (e)-[:TIENE_CHUNK]->(c:Chunk {chunk_id: $chunk_id})
+                    RETURN e, labels(e) AS labels
+                    LIMIT 1
+                    """,
+                    chunk_id=chunk_id,
+                ).single()
+                if rec and rec["e"]:
+                    entidad = dict(rec["e"])
+                    entidad.pop("embedding", None)
         except Exception as e:
             logger.warning("Error enriqueciendo chunk: %s", e)
 

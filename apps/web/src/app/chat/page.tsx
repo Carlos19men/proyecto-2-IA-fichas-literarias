@@ -76,6 +76,7 @@ function ChatInner() {
           : undefined,
         timestamp: new Date(),
         relatedQuestions: data.relatedQuestions || [],
+        fuentes: data.fuentes || [],
       };
 
       addMessage(convId, assistantMsg);

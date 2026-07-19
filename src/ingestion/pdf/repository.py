@@ -325,6 +325,10 @@ class PdfRepository:
         buffer.seek(0)
         text_sha = hasher.hexdigest()
 
+        # Conservar id anterior para limpiar GridFS tras verificar la nueva escritura
+        prev = self.get_document(doc_id)
+        prev_text_id = prev.gridfs_text_id if prev else None
+
         grid_id = mongo.text_bucket().upload_from_stream(
             f"{doc_id}.txt",
             buffer,
@@ -336,6 +340,11 @@ class PdfRepository:
             texto_len=total_len,
             texto_sha256=text_sha,
         )
+        if prev_text_id and prev_text_id != str(grid_id):
+            try:
+                mongo.text_bucket().delete(ObjectId(prev_text_id))
+            except Exception:
+                pass
         return total_len, text_sha
 
     def open_raw_text_stream(self, doc_id: str) -> BinaryIO:

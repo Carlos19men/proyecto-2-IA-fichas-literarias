@@ -2,7 +2,8 @@ import sys
 import traceback
 from src.ingestion.loaders import leer_archivo_ficha
 from src.ingestion.extractor import extraer_json_de_ficha
-from src.database.uploader import FichaUploader
+from src.database.insertor import insertar_ficha_tx
+from src.ingestion.embeddings import poblar_embeddings
 from src.ingestion.schemas import (
     FichaLiterariaSchema,
     AutorSchema,
@@ -115,10 +116,17 @@ def ejecutar_ingesta_completa():
         print("   * Cantidad de Agrupaciones: {}".format(len(resultado_estructurado.agrupaciones)))
         print("   * Cantidad de Mitos/Leyendas: {}".format(len(resultado_estructurado.mitos_leyendas)))
 
-        # Paso 3: Conectar y subir a la base de datos de grafos Neo4j
-        print("\n[-] 3. Conectando a Neo4j y subiendo grafo literario...")
-        uploader = FichaUploader()
-        exito = uploader.subir_ficha(resultado_estructurado)
+        # Paso 3: Conectar y subir a la base de datos de grafos Neo4j (camino canónico)
+        print("\n[-] 3. Conectando a Neo4j y subiendo grafo literario (insertor)...")
+        try:
+            resultado_estructurado = poblar_embeddings(resultado_estructurado)
+            ficha_id = insertar_ficha_tx(resultado_estructurado)
+            exito = bool(ficha_id)
+            if exito:
+                print(f"    -> fichaId={ficha_id}")
+        except Exception as up_err:
+            print(f"    -> Error al insertar: {up_err}")
+            exito = False
 
         if exito:
             print("\n==============================================================")

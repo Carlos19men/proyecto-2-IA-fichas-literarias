@@ -28,7 +28,19 @@ export interface ChatMessage {
   };
   timestamp: Date;
   relatedQuestions?: string[];
+  fuentes?: ChatFuente[];
   isError?: boolean;
+}
+
+export interface ChatFuente {
+  tipo: string;
+  doc_id?: string | null;
+  nombre?: string | null;
+  page_start?: number | null;
+  page_end?: number | null;
+  fragmento?: string | null;
+  score?: number | null;
+  enlace?: string | null;
 }
 
 export interface Conversation {

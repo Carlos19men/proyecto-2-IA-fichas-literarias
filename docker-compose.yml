@@ -22,7 +22,8 @@ services:
     restart: unless-stopped
 
   mongodb:
-    image: mongo:7
+    # Volumen local ya tiene FCV 8.2; mongo:7 no puede arrancar sobre esos datos.
+    image: mongo:8
     container_name: letrascopio_mongo
     ports:
       - "27017:27017"

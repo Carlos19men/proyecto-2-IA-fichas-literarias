@@ -1,0 +1,20 @@
+[
+  {
+    "id": "g1",
+    "query": "¿Quién es el autor de Versos del Caroní?",
+    "expect_types": ["Autor", "Obra", "Chunk"],
+    "expect_name_contains": ["Pro31", "Guayana", "Caroní", "Caroni"]
+  },
+  {
+    "id": "g2",
+    "query": "¿Qué trata el poema sobre el Orinoco en el PDF?",
+    "expect_types": ["Chunk", "DocumentoPDF", "Obra"],
+    "expect_name_contains": ["Orinoco", "Poesia", "Poesía", "PRO-31"]
+  },
+  {
+    "id": "g3",
+    "query": "¿Cuáles son las temáticas principales del autor de prueba PRO-31?",
+    "expect_types": ["Autor", "Chunk"],
+    "expect_name_contains": ["Orinoco", "guayanes", "guayanés", "Pro31"]
+  }
+]

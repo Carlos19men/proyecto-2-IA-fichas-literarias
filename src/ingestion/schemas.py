@@ -28,8 +28,12 @@ class Multimedia(BaseModel):
     enlace: str = Field(description="URL o ruta del archivo multimedia")
     tipo: str = Field(description="Tipo de multimedia: imagen, audio, video, pdf")
     restriccion: Optional[str] = Field(None, description="Restricción de acceso: público, privado, restringido")
+    nombre: Optional[str] = Field(None, description="Nombre legible del recurso (para embeddings y UI)")
     embedding: Optional[List[float]] = Field(None, description="Vector de 768 dimensiones para búsqueda semántica")
     doc_id: Optional[str] = Field(None, description="Referencia al DocumentoPDF canónico (ingesta V2)")
+    embedding_model: Optional[str] = Field(None, description="Modelo de embedding usado")
+    embedding_dimension: Optional[int] = Field(None, description="Dimensión del vector")
+    embedding_version: Optional[str] = Field(None, description="Versión del texto de embedding")
 
 class ChunkSchema(BaseModel):
     """Chunk de texto extraído antes de subir a Neo4j."""
@@ -65,6 +69,9 @@ class ObraSchema(BaseModel):
     idioma_original: str = Field(default="español", description="Idioma original de la obra")
     multimedia: List[Multimedia] = Field(default=[], description="Multimedia asociada: PDF, portada JPG, MP3, etc.")
     embedding: Optional[List[float]] = Field(None, description="Vector de 768 dimensiones para búsqueda semántica")
+    embedding_model: Optional[str] = None
+    embedding_dimension: Optional[int] = None
+    embedding_version: Optional[str] = None
 
 class CriticaSchema(BaseModel):
     """Crítica, reseña o interpretación de una obra o autor."""
@@ -75,6 +82,9 @@ class CriticaSchema(BaseModel):
     referencia_bibliografica: str = Field(description="Referencia completa: editorial, URL, revista, etc.")
     descripcion_resumen: Optional[str] = Field(None, description="Resumen de hallazgos o conclusiones")
     embedding: Optional[List[float]] = Field(None, description="Vector de 768 dimensiones para búsqueda semántica")
+    embedding_model: Optional[str] = None
+    embedding_dimension: Optional[int] = None
+    embedding_version: Optional[str] = None
 
 # ============================================================================
 # AUTOR
@@ -109,6 +119,9 @@ class AutorSchema(BaseModel):
     imagen_autor: Optional[str] = Field(None, description="URL o ruta de imagen JPG del autor")
     audio_voz: Optional[str] = Field(None, description="URL o ruta de audio MP3 (voz del autor)")
     embedding: Optional[List[float]] = Field(None, description="Embedding vectorial para búsquedas semánticas")
+    embedding_model: Optional[str] = None
+    embedding_dimension: Optional[int] = None
+    embedding_version: Optional[str] = None
     multimedia: List[Multimedia] = Field(default=[], description="Multimedia adicional: documentos, fotos, videos")
     
     # Resumen biográfico generado por el sistema (persistido como `text` en Neo4j)
@@ -132,6 +145,7 @@ class AgrupacionSchema(BaseModel):
     integrantes: List[Persona] = Field(default=[], description="Miembros de la agrupación")
     publicaciones: List[PublicacionAgrupacion] = Field(default=[], description="Obras publicadas por la agrupación")
     actividades: Optional[str] = Field(None, description="Descripción de actividades y encuentros")
+    embedding: Optional[List[float]] = Field(None, description="Vector semántico de la agrupación")
 
 class RevistaSchema(BaseModel):
     """Revista o publicación periódica."""
@@ -147,6 +161,7 @@ class RevistaSchema(BaseModel):
     idioma_original: str = Field(default="español", description="Idioma original de la revista")
     text: Optional[str] = Field(None, description="Resumen descriptivo para búsqueda semántica")
     multimedia: List[Multimedia] = Field(default=[], description="PDF, portada JPG, etc. para descarga")
+    embedding: Optional[List[float]] = Field(None, description="Vector semántico de la revista")
 
 class AntologiaSchema(BaseModel):
     """Antología o colección de obras."""
@@ -159,6 +174,7 @@ class AntologiaSchema(BaseModel):
     descripcion: Optional[str] = Field(None, description="Descripción y autores seleccionados")
     idioma_original: str = Field(default="español", description="Idioma original")
     multimedia: List[Multimedia] = Field(default=[], description="PDF, portada JPG para descarga")
+    embedding: Optional[List[float]] = Field(None, description="Vector semántico de la antología")
 
 # ============================================================================
 # MITOS Y LEYENDAS
@@ -178,6 +194,7 @@ class MitoLeyendaSchema(BaseModel):
     obra_referencia: Optional[str] = Field(None, description="Referencia de la obra/compilación donde se publicó el mito")
     critica_referencia: Optional[dict] = Field(None, description="Crítica bibliográfica asociada al mito (tipo, autor, titulo, fecha_publicacion, referencia_bibliografica, descripcion_resumen)")
     multimedia: List[Multimedia] = Field(default=[], description="Imágenes JPG, audio, video")
+    embedding: Optional[List[float]] = Field(None, description="Vector semántico del mito/leyenda")
 
 # ============================================================================
 # FICHA COMPLETA

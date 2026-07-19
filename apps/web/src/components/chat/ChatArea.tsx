@@ -181,6 +181,73 @@ export function ChatArea({
                     </div>
                   )}
 
+                  {/* Fuentes documentales */}
+                  {msg.fuentes && msg.fuentes.length > 0 && (
+                    <div className="flex flex-col gap-2" style={{ maxWidth: "85%" }}>
+                      <span style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", fontWeight: 500 }}>
+                        Fuentes:
+                      </span>
+                      <ul className="flex flex-col gap-1.5" style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                        {msg.fuentes.map((f, idx) => {
+                          const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+                          const href = f.enlace
+                            ? f.enlace.startsWith("http")
+                              ? f.enlace
+                              : `${apiBase}${f.enlace}`
+                            : null;
+                          const pages =
+                            f.page_start != null
+                              ? f.page_end != null && f.page_end !== f.page_start
+                                ? `pp. ${f.page_start}–${f.page_end}`
+                                : `p. ${f.page_start}`
+                              : null;
+                          return (
+                            <li
+                              key={`${f.tipo}-${f.doc_id || f.nombre}-${idx}`}
+                              style={{
+                                fontSize: "0.8125rem",
+                                lineHeight: 1.5,
+                                color: "var(--color-text-secondary)",
+                                padding: "8px 12px",
+                                border: "1px solid var(--color-border)",
+                                borderRadius: 8,
+                                background: "var(--color-bg-card)",
+                              }}
+                            >
+                              <div style={{ fontWeight: 600, color: "var(--color-text-primary)" }}>
+                                {f.tipo}
+                                {f.nombre ? ` · ${f.nombre}` : ""}
+                                {pages ? ` · ${pages}` : ""}
+                              </div>
+                              {f.fragmento && (
+                                <div style={{ marginTop: 4, opacity: 0.9 }}>
+                                  “{f.fragmento}
+                                  {(f.fragmento?.length || 0) >= 280 ? "…" : ""}”
+                                </div>
+                              )}
+                              {href && (
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    display: "inline-block",
+                                    marginTop: 6,
+                                    fontSize: "0.75rem",
+                                    color: "var(--color-accent)",
+                                    textDecoration: "underline",
+                                  }}
+                                >
+                                  Abrir PDF
+                                </a>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
                   {/* Related question chips */}
                   {msg.relatedQuestions && msg.relatedQuestions.length > 0 && (
                     <div className="flex flex-wrap gap-2" style={{ paddingLeft: 0 }}>

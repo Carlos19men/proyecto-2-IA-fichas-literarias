@@ -267,14 +267,17 @@ def main() -> int:
         "multimedia_doc_ids": docs_en_media,
     })
 
-    print("[4] Guardar ficha ...")
+    print("[4] Guardar ficha (×2 para idempotencia) ...")
     guardado = http_json("POST", f"{api}/api/guardar-ficha", {"ficha": ficha}, timeout=300)
     ficha_id = guardado.get("fichaId")
     print(f"   -> {json.dumps(guardado, ensure_ascii=False)}")
     if not ficha_id:
         raise RuntimeError("guardar-ficha no devolvió fichaId")
+    guardado2 = http_json("POST", f"{api}/api/guardar-ficha", {"ficha": ficha}, timeout=300)
+    if guardado2.get("fichaId") != ficha_id:
+        raise RuntimeError("segunda guarda devolvió fichaId distinto (no idempotente)")
     evidencia["fichaId"] = ficha_id
-    evidencia["pasos"].append({"paso": "guardar", "ok": True, "fichaId": ficha_id})
+    evidencia["pasos"].append({"paso": "guardar", "ok": True, "fichaId": ficha_id, "doble": True})
 
     print("[5] Verificar vínculo en Neo4j ...")
     neo = verificar_neo4j(doc_id, ficha_id)
@@ -282,6 +285,8 @@ def main() -> int:
     print(f"   -> {json.dumps(neo, ensure_ascii=False)}")
     if refs < 1:
         raise RuntimeError("No existe (DocumentoPDF)-[:REFERENCIA_A]->(Autor) tras guardar")
+    if refs > 1:
+        raise RuntimeError(f"REFERENCIA_A duplicada tras doble guardado: refs={refs}")
     evidencia["pasos"].append({"paso": "neo4j_referencia_a", "ok": True, "detalle": neo})
 
     if not args.skip_chat:
@@ -296,7 +301,11 @@ def main() -> int:
         respuesta = (chat.get("respuesta_texto") or chat.get("respuesta") or "").lower()
         menciona = AUTOR_APELLIDO.lower() in respuesta or AUTOR_NOMBRE.lower() in respuesta
         fuentes = chat.get("fuentes") or []
-        print(f"   -> menciona_autor={menciona} | fuentes={len(fuentes)}")
+        fuente_doc = any(
+            (f.get("doc_id") == doc_id) and (f.get("tipo") in {"Chunk", "DocumentoPDF"})
+            for f in fuentes
+        )
+        print(f"   -> menciona_autor={menciona} | fuentes={len(fuentes)} | fuente_doc={fuente_doc}")
         print(f"   -> respuesta[:400]={respuesta[:400]!r}")
         evidencia["pasos"].append({
             "paso": "chat",
@@ -304,9 +313,13 @@ def main() -> int:
             "pregunta": pregunta,
             "respuesta_preview": respuesta[:400],
             "n_fuentes": len(fuentes),
+            "fuente_doc": fuente_doc,
         })
         if not menciona:
             raise RuntimeError("El chat no mencionó al autor de la ficha recién guardada")
+        # Soft-check: preferimos fuentes del PDF; no falla el E2E si el LLM prioriza ficha
+        if not fuente_doc:
+            print("   AVISO: chat sin fuente Chunk/DocumentoPDF del doc_id (revisar RRF/indexación)")
 
     out_dir = ROOT / "docs" / "evidencia"
     out_dir.mkdir(parents=True, exist_ok=True)

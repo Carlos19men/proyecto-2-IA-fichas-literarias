@@ -39,6 +39,8 @@ python scripts/validar_pro31_e2e.py
 # opcional: --skip-chat
 ```
 
+Continuación: optimización de vectores, RRF, transacciones e IDs canónicos en [`PRO32_OPTIMIZAR_INGESTA_GRAPHRAG.md`](PRO32_OPTIMIZAR_INGESTA_GRAPHRAG.md).
+
 La evidencia JSON se escribe en `docs/evidencia/pro31-e2e-YYYYMMDD-HHMMSS.json`.
 
 ### Constancia de corrida (2026-07-16)

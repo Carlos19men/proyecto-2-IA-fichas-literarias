@@ -261,13 +261,14 @@ def procesar_carpeta(
             print("⏭️  Paso 4/4: Embeddings omitidos (generar_embeddings=False)")
 
         # Paso 5 — Insertar en Neo4j
-        if insertar_neo4j and session is not None:
-            print("🗄️  Guardando en Neo4j...")
-            from src.database.insertor import insertar_ficha
-            insertar_ficha(ficha, session)
+        if insertar_neo4j:
+            print("🗄️  Guardando en Neo4j (transacción)...")
+            from src.database.insertor import insertar_ficha, insertar_ficha_tx
+            if session is not None:
+                insertar_ficha(ficha, session)
+            else:
+                insertar_ficha_tx(ficha)
             print("   ✅ Ficha guardada en el grafo.")
-        elif insertar_neo4j and session is None:
-            print("⚠️  insertar_neo4j=True pero no se proporcionó session. Omitiendo inserción.")
 
         print(f"\n✅ Carpeta procesada correctamente: {Path(carpeta).name}")
         return ficha

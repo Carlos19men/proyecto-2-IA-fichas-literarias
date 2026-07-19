@@ -76,6 +76,7 @@ class PdfDocumentModel(BaseModel):
     extractor_version: str = "pdf-v2.0"
     entity_label: Optional[str] = None
     entity_ficha_id: Optional[str] = None
+    entity_link_status: Optional[str] = None  # pending | confirmed | pending_mongo
     last_error: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

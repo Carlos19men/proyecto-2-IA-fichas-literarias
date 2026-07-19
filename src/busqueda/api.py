@@ -81,6 +81,7 @@ class ChatFuente(BaseModel):
     page_end: Optional[int] = None
     fragmento: Optional[str] = None
     score: Optional[float] = None
+    enlace: Optional[str] = None
 
 
 class ChatResponse(BaseModel):
@@ -98,8 +99,55 @@ def root():
     return {
         "status": "ok",
         "service": "LetraScopio API",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "pdf_ingestion_v2": Config.PDF_INGESTION_V2,
+        "embedding_version": Config.EMBEDDING_VERSION,
+    }
+
+
+@app.get("/api/health")
+def health_deep():
+    """Health profundo: Neo4j, MongoDB y Ollama (≤3s cada uno)."""
+    import time
+    import urllib.request
+    from src.database.connection import db
+    from src.database import mongo as mongo_mod
+
+    checks: dict = {}
+    overall = True
+
+    t0 = time.perf_counter()
+    neo_ok = db.test_connection()
+    checks["neo4j"] = {"ok": neo_ok, "ms": round((time.perf_counter() - t0) * 1000, 1)}
+    overall = overall and neo_ok
+
+    t0 = time.perf_counter()
+    try:
+        mongo_ok = mongo_mod.ping_mongo()
+    except Exception as e:
+        mongo_ok = False
+        checks["mongodb"] = {"ok": False, "error": str(e)}
+    else:
+        checks["mongodb"] = {"ok": mongo_ok, "ms": round((time.perf_counter() - t0) * 1000, 1)}
+    overall = overall and mongo_ok
+
+    t0 = time.perf_counter()
+    ollama_ok = False
+    try:
+        url = f"{Config.OLLAMA_BASE_URL.rstrip('/')}/api/tags"
+        with urllib.request.urlopen(url, timeout=3) as resp:
+            ollama_ok = resp.status == 200
+    except Exception as e:
+        checks["ollama"] = {"ok": False, "error": str(e)}
+    else:
+        checks["ollama"] = {"ok": ollama_ok, "ms": round((time.perf_counter() - t0) * 1000, 1)}
+    overall = overall and ollama_ok
+
+    return {
+        "status": "ok" if overall else "degraded",
+        "checks": checks,
+        "pdf_ingestion_v2": Config.PDF_INGESTION_V2,
+        "embedding_version": Config.EMBEDDING_VERSION,
     }
 
 
@@ -988,7 +1036,7 @@ def guardar_ficha(request: GuardarFichaRequest):
     """
     from src.ingestion.schemas import FichaLiterariaSchema
     from src.ingestion.embeddings import poblar_embeddings
-    from src.database.insertor import insertar_ficha
+    from src.database.insertor import insertar_ficha_tx
     from src.database.connection import db
 
     try:
@@ -1003,9 +1051,7 @@ def guardar_ficha(request: GuardarFichaRequest):
         )
 
     ficha_obj = poblar_embeddings(ficha_obj)
-
-    with db.driver.session() as session:
-        ficha_id = insertar_ficha(ficha_obj, session)
+    ficha_id = insertar_ficha_tx(ficha_obj)
 
     return {
         "status": "ok",

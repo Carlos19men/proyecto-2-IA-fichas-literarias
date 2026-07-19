@@ -18,18 +18,22 @@ Relaciones creadas:
   (Autor)-[:PARTICIPO_EN]->(Revista)
   (Persona)-[:CREO]->(Revista)
   (Revista)-[:PUBLICA]->(Obra)
-  (Autor)-[:INCLUIDO_EN]->(Antologia)
+  (Antologia)-[:CONTIENE_OBRAS_DE]->(Autor)
   (Antologia)-[:CONTIENE]->(Obra)
   (Autor)-[:RELACIONADO_CON]->(MitoLeyenda)
   (Autor)-[:TIENE_FAMILIAR]->(Persona)
   (Autor)-[:TIENE_CHUNK]->(Chunk)
+
+Escritor canónico PRO-32 (ver docs/CONTRATO_INGESTA.md).
+MERGE siempre por fichaId / chunk_id / doc_id — nunca por nombre/titulo global.
 """
 
 import hashlib
 import json
-from typing import Optional, List
+from typing import Optional, List, Any
 from neo4j import Session
 
+from src.config import Config
 from src.ingestion.schemas import (
     FichaLiterariaSchema,
     AutorSchema,
@@ -77,6 +81,31 @@ def _limpiar(props: dict) -> dict:
     return {k: v for k, v in props.items() if v is not None}
 
 
+def _embedding_props(obj: Any) -> dict:
+    """Extrae embedding + metadatos de versión si existen."""
+    emb = getattr(obj, "embedding", None)
+    return _limpiar({
+        "embedding": emb,
+        "embedding_model": getattr(obj, "embedding_model", None) or (
+            Config.OLLAMA_EMBEDDING_MODEL if emb is not None else None
+        ),
+        "embedding_dimension": getattr(obj, "embedding_dimension", None) or (
+            Config.EMBEDDING_DIMENSION if emb is not None else None
+        ),
+        "embedding_version": getattr(obj, "embedding_version", None) or (
+            Config.EMBEDDING_VERSION if emb is not None else None
+        ),
+    })
+
+
+def multimedia_ficha_id(media: Multimedia) -> str:
+    """Identidad canónica: MEDIA_<doc_id> para PDF V2; hash del enlace en otro caso."""
+    doc_id = getattr(media, "doc_id", None)
+    if doc_id:
+        return f"MEDIA_{doc_id}"
+    return generar_id("MULTIMEDIA", media.enlace or "sin_enlace")
+
+
 # ---------------------------------------------------------------------------
 # Inserción de nodos individuales
 # ---------------------------------------------------------------------------
@@ -113,19 +142,17 @@ def _upsert_autor(session: Session, autor: AutorSchema) -> str:
         "imagen_autor":       autor.imagen_autor,
         "audio_voz":          autor.audio_voz,
         "text":               autor.text,
-        "embedding":          autor.embedding,
+        **_embedding_props(autor),
         **_lugar_a_props(autor.lugar_nacimiento, "lugar_nacimiento"),
         **_lugar_a_props(autor.lugar_fallecimiento, "lugar_fallecimiento"),
     })
 
     session.run(
         """
-        MERGE (a:Autor {nombres: $nombres, apellidos: $apellidos})
-        ON CREATE SET a += $props, a.fichaId = $fichaId, a.timestamp = datetime()
-        ON MATCH  SET a += $props, a.fichaId = $fichaId, a.timestamp = datetime()
+        MERGE (a:Autor {fichaId: $fichaId})
+        ON CREATE SET a += $props, a.timestamp = datetime()
+        ON MATCH  SET a += $props, a.timestamp = datetime()
         """,
-        nombres=autor.nombres,
-        apellidos=autor.apellidos,
         props=props,
         fichaId=autor_id,
     )
@@ -161,26 +188,27 @@ def _upsert_obra(session: Session, obra: ObraSchema, autor_id: str) -> str:
     obra_id = generar_id("OBRA", obra.titulo)
 
     props = _limpiar({
+        "titulo":           obra.titulo,
         "genero":           obra.genero,
         "subgenero":        obra.subgenero,
         "fecha_publicacion": obra.fecha_publicacion,
         "editorial":        obra.editorial,
         "descripcion":      obra.descripcion,
         "idioma_original":  obra.idioma_original,
+        **_embedding_props(obra),
         **_lugar_a_props(obra.lugar_publicacion, "lugar_publicacion"),
     })
 
     session.run(
         """
         MATCH (a:Autor {fichaId: $autorId})
-        MERGE (o:Obra {titulo: $titulo})
-        ON CREATE SET o += $props, o.fichaId = $fichaId
+        MERGE (o:Obra {fichaId: $fichaId})
+        ON CREATE SET o += $props
         ON MATCH  SET o += $props
         WITH a, o
         MERGE (a)-[:ESCRIBIO]->(o)
         """,
         autorId=autor_id,
-        titulo=obra.titulo,
         props=props,
         fichaId=obra_id,
     )
@@ -192,25 +220,25 @@ def _upsert_critica(session: Session, critica: CriticaSchema, autor_id: str, obr
     critica_id = generar_id("CRITICA", critica.titulo)
 
     props = _limpiar({
+        "titulo":                  critica.titulo,
         "tipo":                    critica.tipo,
         "autor_critica":           critica.autor,
         "fecha_publicacion":       critica.fecha_publicacion,
         "referencia_bibliografica": critica.referencia_bibliografica,
         "descripcion_resumen":     critica.descripcion_resumen,
-        "embedding":               critica.embedding,
+        **_embedding_props(critica),
     })
 
     session.run(
         """
         MATCH (a:Autor {fichaId: $autorId})
-        MERGE (c:Critica {titulo: $titulo})
-        ON CREATE SET c += $props, c.fichaId = $fichaId
+        MERGE (c:Critica {fichaId: $fichaId})
+        ON CREATE SET c += $props
         ON MATCH  SET c += $props
         WITH a, c
         MERGE (c)-[:CRITICA_DE]->(a)
         """,
         autorId=autor_id,
-        titulo=critica.titulo,
         props=props,
         fichaId=critica_id,
     )
@@ -246,29 +274,31 @@ def _upsert_multimedia(
     Si el multimedia trae ``doc_id`` (PDF V2), además crea
     ``(DocumentoPDF)-[:REFERENCIA_A]->(entidad)`` y persiste el vínculo en Mongo.
     """
-    if not media.enlace:
+    if not media.enlace and not getattr(media, "doc_id", None):
         return
-    media_id = generar_id("MULTIMEDIA", media.enlace)
+    media_id = multimedia_ficha_id(media)
+    enlace = media.enlace or (f"/api/documentos/{media.doc_id}/archivo" if media.doc_id else "")
 
     props = _limpiar({
+        "enlace":     enlace,
         "tipo":       media.tipo,
         "restriccion": media.restriccion,
-        "embedding":  media.embedding,
+        "nombre":     getattr(media, "nombre", None),
         "doc_id":     getattr(media, "doc_id", None),
+        **_embedding_props(media),
     })
 
     condicion = " AND ".join(f"n.{k} = ${k}" for k in match_padre)
 
     session.run(
         f"""
-        MERGE (m:Multimedia {{enlace: $enlace}})
-        ON CREATE SET m += $props, m.fichaId = $mediaFichaId
+        MERGE (m:Multimedia {{fichaId: $mediaFichaId}})
+        ON CREATE SET m += $props
         ON MATCH  SET m += $props
         WITH m
         MATCH (n:{label_padre}) WHERE {condicion}
         MERGE (m)-[:ASOCIADA_A]->(n)
         """,
-        enlace=media.enlace,
         props=props,
         mediaFichaId=media_id,
         **match_padre,
@@ -297,32 +327,39 @@ def _upsert_multimedia(
         persist_document_entity_link(doc_id, label_padre, ficha_id)
 
 
-def _upsert_agrupacion(session: Session, ag: AgrupacionSchema, autor_id: str) -> str:
-    """Inserta una Agrupación y relaciona al Autor con ella."""
+def _upsert_agrupacion(session: Session, ag: AgrupacionSchema, autor_id: Optional[str] = None) -> str:
+    """Inserta una Agrupación y, si hay autor, la relaciona."""
     agrupacion_id = generar_id("AGRUPACION", ag.nombre)
 
     props = _limpiar({
+        "nombre":              ag.nombre,
         "fecha_inicio":        ag.fecha_inicio,
         "fecha_culminacion":   ag.fecha_culminacion,
         "caracteristica_general": ag.caracteristica_general,
         "actividades":         ag.actividades,
+        **_embedding_props(ag),
         **_lugar_a_props(ag.lugar_encuentros, "lugar_encuentros"),
     })
 
     session.run(
         """
-        MATCH (a:Autor {fichaId: $autorId})
-        MERGE (ag:Agrupacion {nombre: $nombre})
-        ON CREATE SET ag += $props, ag.fichaId = $fichaId
+        MERGE (ag:Agrupacion {fichaId: $fichaId})
+        ON CREATE SET ag += $props
         ON MATCH  SET ag += $props
-        WITH a, ag
-        MERGE (a)-[:PERTENECE_A]->(ag)
         """,
-        autorId=autor_id,
-        nombre=ag.nombre,
         props=props,
         fichaId=agrupacion_id,
     )
+    if autor_id:
+        session.run(
+            """
+            MATCH (a:Autor {fichaId: $autorId})
+            MATCH (ag:Agrupacion {fichaId: $fichaId})
+            MERGE (a)-[:PERTENECE_A]->(ag)
+            """,
+            autorId=autor_id,
+            fichaId=agrupacion_id,
+        )
 
     # Integrantes
     for intg in ag.integrantes:
@@ -372,6 +409,7 @@ def _upsert_revista(session: Session, revista: RevistaSchema, autor_id: Optional
     revista_id = generar_id("REVISTA", revista.titulo)
 
     props = _limpiar({
+        "titulo":              revista.titulo,
         "fecha_primer_numero": revista.fecha_primer_numero,
         "fecha_ultimo_numero": revista.fecha_ultimo_numero,
         "numeros_publicados":  revista.numeros_publicados,
@@ -379,33 +417,27 @@ def _upsert_revista(session: Session, revista: RevistaSchema, autor_id: Optional
         "secciones":           revista.secciones,
         "descripcion":         revista.descripcion,
         "idioma_original":     revista.idioma_original,
+        **_embedding_props(revista),
         **_lugar_a_props(revista.lugar_publicacion, "lugar_publicacion"),
     })
 
+    session.run(
+        """
+        MERGE (r:Revista {fichaId: $fichaId})
+        ON CREATE SET r += $props
+        ON MATCH  SET r += $props
+        """,
+        props=props,
+        fichaId=revista_id,
+    )
     if autor_id:
         session.run(
             """
             MATCH (a:Autor {fichaId: $autorId})
-            MERGE (r:Revista {titulo: $titulo})
-            ON CREATE SET r += $props, r.fichaId = $fichaId
-            ON MATCH  SET r += $props
-            WITH a, r
+            MATCH (r:Revista {fichaId: $fichaId})
             MERGE (a)-[:PARTICIPO_EN]->(r)
             """,
             autorId=autor_id,
-            titulo=revista.titulo,
-            props=props,
-            fichaId=revista_id,
-        )
-    else:
-        session.run(
-            """
-            MERGE (r:Revista {titulo: $titulo})
-            ON CREATE SET r += $props, r.fichaId = $fichaId
-            ON MATCH  SET r += $props
-            """,
-            titulo=revista.titulo,
-            props=props,
             fichaId=revista_id,
         )
 
@@ -449,34 +481,46 @@ def _upsert_revista(session: Session, revista: RevistaSchema, autor_id: Optional
     return revista_id
 
 
-def _upsert_antologia(session: Session, antologia: AntologiaSchema, autor_id: str, obras_ids: List[str]) -> str:
-    """Inserta una Antología y la relaciona con el Autor."""
+def _upsert_antologia(
+    session: Session,
+    antologia: AntologiaSchema,
+    autor_id: Optional[str],
+    obras_ids: List[str],
+) -> str:
+    """Inserta una Antología y, si hay autor, la relaciona."""
     antologia_id = generar_id("ANTOLOGIA", antologia.titulo)
 
     props = _limpiar({
+        "titulo":             antologia.titulo,
         "autor_antologia":    antologia.autor,
         "genero":             antologia.genero,
         "fecha_publicacion":  antologia.fecha_publicacion,
         "editorial":          antologia.editorial,
         "descripcion":        antologia.descripcion,
         "idioma_original":    antologia.idioma_original,
+        **_embedding_props(antologia),
         **_lugar_a_props(antologia.lugar_publicacion, "lugar_publicacion"),
     })
 
     session.run(
         """
-        MATCH (a:Autor {fichaId: $autorId})
-        MERGE (an:Antologia {titulo: $titulo})
-        ON CREATE SET an += $props, an.fichaId = $fichaId
+        MERGE (an:Antologia {fichaId: $fichaId})
+        ON CREATE SET an += $props
         ON MATCH  SET an += $props
-        WITH a, an
-        MERGE (an)-[:CONTIENE_OBRAS_DE]->(a)
         """,
-        autorId=autor_id,
-        titulo=antologia.titulo,
         props=props,
         fichaId=antologia_id,
     )
+    if autor_id:
+        session.run(
+            """
+            MATCH (a:Autor {fichaId: $autorId})
+            MATCH (an:Antologia {fichaId: $fichaId})
+            MERGE (an)-[:CONTIENE_OBRAS_DE]->(a)
+            """,
+            autorId=autor_id,
+            fichaId=antologia_id,
+        )
 
     # Relación Antología -> Obra
     for obra_id in obras_ids:
@@ -503,6 +547,7 @@ def _upsert_mito_leyenda(session: Session, mito: MitoLeyendaSchema, autor_id: Op
     mito_id = generar_id("MITO", mito.titulo)
 
     props = _limpiar({
+        "titulo":             mito.titulo,
         "comunidad_creadora": mito.comunidad_creadora,
         "idioma_original":    mito.idioma_original,
         "texto_completo":     mito.texto_completo,
@@ -510,33 +555,27 @@ def _upsert_mito_leyenda(session: Session, mito: MitoLeyendaSchema, autor_id: Op
         "descripcion":        mito.descripcion,
         "obra_referencia":    mito.obra_referencia,
         "critica_referencia": json.dumps(mito.critica_referencia, ensure_ascii=False) if mito.critica_referencia else None,
+        **_embedding_props(mito),
         **_lugar_a_props(mito.lugar_difusion, "lugar_difusion"),
     })
 
+    session.run(
+        """
+        MERGE (ml:MitoLeyenda {fichaId: $fichaId})
+        ON CREATE SET ml += $props
+        ON MATCH  SET ml += $props
+        """,
+        props=props,
+        fichaId=mito_id,
+    )
     if autor_id:
         session.run(
             """
             MATCH (a:Autor {fichaId: $autorId})
-            MERGE (ml:MitoLeyenda {titulo: $titulo})
-            ON CREATE SET ml += $props, ml.fichaId = $fichaId
-            ON MATCH  SET ml += $props
-            WITH a, ml
+            MATCH (ml:MitoLeyenda {fichaId: $fichaId})
             MERGE (a)-[:RELACIONADO_CON]->(ml)
             """,
             autorId=autor_id,
-            titulo=mito.titulo,
-            props=props,
-            fichaId=mito_id,
-        )
-    else:
-        session.run(
-            """
-            MERGE (ml:MitoLeyenda {titulo: $titulo})
-            ON CREATE SET ml += $props, ml.fichaId = $fichaId
-            ON MATCH  SET ml += $props
-            """,
-            titulo=mito.titulo,
-            props=props,
             fichaId=mito_id,
         )
     return mito_id
@@ -636,7 +675,7 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
             obras_ids.append(obra_id)
             for media in obra.multimedia:
                 _upsert_multimedia(
-                    session, media, "Obra", {"titulo": obra.titulo}, entity_ficha_id=obra_id
+                    session, media, "Obra", {"fichaId": obra_id}, entity_ficha_id=obra_id
                 )
 
         # 4. Críticas
@@ -665,7 +704,7 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
                     session,
                     media,
                     "Revista",
-                    {"titulo": revista.titulo},
+                    {"fichaId": revista_id},
                     entity_ficha_id=revista_id,
                 )
 
@@ -677,15 +716,17 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
                     session,
                     media,
                     "Antologia",
-                    {"titulo": antologia.titulo},
+                    {"fichaId": antologia_id},
                     entity_ficha_id=antologia_id,
                 )
     else:
         obras_ids = []
         print("   📌 Ficha sin autor: insertando entidad principal sin nodo Autor.")
 
-    # 10. Revistas como entidad principal cuando no hay autor
+    # 10. Entidades sin autor (revistas, agrupaciones, antologías)
     primer_revista_id: Optional[str] = None
+    primer_agrupacion_id: Optional[str] = None
+    primer_antologia_id: Optional[str] = None
     if autor is None:
         for revista in ficha.revistas:
             revista_id = _upsert_revista(session, revista, autor_id, obras_ids)
@@ -696,8 +737,24 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
                     session,
                     media,
                     "Revista",
-                    {"titulo": revista.titulo},
+                    {"fichaId": revista_id},
                     entity_ficha_id=revista_id,
+                )
+        for ag in ficha.agrupaciones:
+            ag_id = _upsert_agrupacion(session, ag, None)
+            if primer_agrupacion_id is None:
+                primer_agrupacion_id = ag_id
+        for antologia in ficha.antologias:
+            antologia_id = _upsert_antologia(session, antologia, None, obras_ids)
+            if primer_antologia_id is None:
+                primer_antologia_id = antologia_id
+            for media in antologia.multimedia:
+                _upsert_multimedia(
+                    session,
+                    media,
+                    "Antologia",
+                    {"fichaId": antologia_id},
+                    entity_ficha_id=antologia_id,
                 )
 
     # 11. Mitos y Leyendas (pueden existir con o sin autor)
@@ -711,18 +768,22 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
                 session,
                 media,
                 "MitoLeyenda",
-                {"titulo": mito.titulo},
+                {"fichaId": mito_id},
                 entity_ficha_id=mito_id,
             )
 
     # 12. Chunks de fichas sin autor: se cuelgan de la entidad principal disponible.
     if autor is None and ficha.chunks:
-        if primer_mito_id:
+        parent_id = primer_mito_id or primer_revista_id or primer_antologia_id or primer_agrupacion_id
+        parent_label = (
+            "MitoLeyenda" if primer_mito_id else
+            "Revista" if primer_revista_id else
+            "Antologia" if primer_antologia_id else
+            "Agrupacion" if primer_agrupacion_id else None
+        )
+        if parent_id and parent_label:
             for chunk in ficha.chunks:
-                _upsert_chunk_sin_autor(session, chunk, primer_mito_id, "MitoLeyenda")
-        elif primer_revista_id:
-            for chunk in ficha.chunks:
-                _upsert_chunk_sin_autor(session, chunk, primer_revista_id, "Revista")
+                _upsert_chunk_sin_autor(session, chunk, parent_id, parent_label)
 
     if autor is not None:
         print(f"   ✅ Ficha guardada: {autor.nombres} {autor.apellidos} | Obras: {len(autor.obras)} | Críticas: {len(autor.criticas)} | Chunks: {len(ficha.chunks)}")
@@ -731,4 +792,22 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
         f"   ✅ Ficha guardada sin autor | Revistas: {len(ficha.revistas)} | "
         f"Mitos/Leyendas: {len(ficha.mitos_leyendas)} | Chunks: {len(ficha.chunks)}"
     )
-    return primer_mito_id or primer_revista_id or ""
+    return primer_mito_id or primer_revista_id or primer_antologia_id or primer_agrupacion_id or ""
+
+
+def insertar_ficha_tx(ficha: FichaLiterariaSchema, driver=None) -> str:
+    """
+    Persiste la ficha completa dentro de una transacción Neo4j (execute_write).
+    Evita grafos parciales ante fallos a mitad de inserción.
+    """
+    from src.database.connection import db as default_db
+
+    drv = driver or default_db.driver
+    if drv is None:
+        raise RuntimeError("Neo4j driver no disponible")
+
+    def _work(tx):
+        return insertar_ficha(ficha, tx)
+
+    with drv.session() as session:
+        return session.execute_write(_work)

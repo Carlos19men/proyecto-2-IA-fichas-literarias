@@ -27,12 +27,20 @@ except ImportError:
 
 class FichaUploader:
     """
-    Clase para subir el esquema estructurado de FichaLiterariaSchema a Neo4j.
-    Genera embeddings vectoriales de forma tolerante a fallos y mantiene la
-    consistencia del grafo literario mediante el uso de MERGE parametrizado.
+    DEPRECATED (PRO-32): usar `src.database.insertor.insertar_ficha_tx`.
+
+    Este writer diverge del contrato canónico (relaciones, chunks, PDF V2)
+    y no debe usarse en API, CLI ni worker. Se mantiene solo por compatibilidad
+    temporal de scripts antiguos.
     """
 
     def __init__(self):
+        import warnings
+        warnings.warn(
+            "FichaUploader está deprecado; usa insertar_ficha_tx / insertar_ficha.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.db = db
         self.embeddings = None
         
