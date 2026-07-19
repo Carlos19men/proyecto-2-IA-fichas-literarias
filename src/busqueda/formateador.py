@@ -89,32 +89,74 @@ def formatear_contexto(datos_enriquecidos: dict) -> str:
     return "\n".join(partes) if partes else "No se encontró información relevante en la base de datos."
 
 
-def construir_metadata_autor(datos: dict) -> Optional[dict]:
-    """Construye el objeto metadata compatible con LiteraryCard del front-end."""
+def construir_metadata_inteligente(datos: dict, primary_tipo: str = "general") -> Optional[dict]:
+    """
+    Construye la tarjeta metadata adecuada según la entidad principal encontrada.
+    No asume siempre que el resultado es un Autor: si se encontró una Obra, muestra
+    la tarjeta de la obra; si fue un Mito, la del mito; etc.
+    """
+    # Quitar clave interna antes de evaluar
+    tipo = primary_tipo or datos.get("_primary_tipo", "general")
+
+    if tipo == "Autor":
+        return _metadata_autor(datos)
+
+    if tipo == "Obra":
+        return _metadata_obra(datos) or _metadata_autor(datos)
+
+    if tipo == "MitoLeyenda":
+        return _metadata_mito(datos)
+
+    if tipo == "Critica":
+        return _metadata_critica(datos)
+
+    if tipo == "Agrupacion":
+        return _metadata_agrupacion(datos)
+
+    # Chunk o DocumentoPDF: mostrar tarjeta de lo que tenemos disponible
+    if tipo in ("Chunk", "DocumentoPDF"):
+        # Preferir obra si el chunk viene de un libro vinculado a una obra
+        if datos.get("obra"):
+            return _metadata_obra(datos)
+        if datos.get("autor"):
+            return _metadata_autor(datos)
+        return _metadata_documento(datos)
+
+    # general / otros: usar lo que haya
+    if datos.get("obra"):
+        return _metadata_obra(datos)
+    if datos.get("autor"):
+        return _metadata_autor(datos)
+    if datos.get("mitos"):
+        return _metadata_mito(datos)
+    if datos.get("criticas"):
+        return _metadata_critica(datos)
+    if datos.get("agrupaciones"):
+        return _metadata_agrupacion(datos)
+    return None
+
+
+# ─── Constructores internos por tipo ──────────────────────────────
+
+def _metadata_autor(datos: dict) -> Optional[dict]:
+    """Tarjeta centrada en un Autor."""
     autor = datos.get("autor")
     if not autor:
         return None
-
     nombre = f"{autor.get('nombres', '')} {autor.get('apellidos', '')}".strip()
     if not nombre:
         return None
-
     lugar = _construir_lugar(autor, prefijo="lugar_nacimiento") or "Venezuela"
-
-    # Periodo
     periodo_partes = []
     if autor.get("fecha_nacimiento"):
         periodo_partes.append(str(autor["fecha_nacimiento"]))
     if autor.get("fecha_fallecimiento"):
         periodo_partes.append(str(autor["fecha_fallecimiento"]))
     periodo = "–".join(periodo_partes)
-
     disciplina = autor.get("genero_principal", "Literatura")
-
-    # Multimedia clasificada
     imagenes, audios, pdfs = _clasificar_multimedia(autor, datos.get("multimedia", []))
-
     return {
+        "tipo": "autor",
         "nombre": nombre,
         "disciplina": disciplina,
         "periodo": periodo,
@@ -123,6 +165,137 @@ def construir_metadata_autor(datos: dict) -> Optional[dict]:
         "audios": audios or None,
         "pdfs": pdfs or None,
     }
+
+
+def _metadata_obra(datos: dict) -> Optional[dict]:
+    """Tarjeta centrada en una Obra literaria."""
+    obra = datos.get("obra")
+    if not obra:
+        return None
+    titulo = obra.get("titulo", "").strip()
+    if not titulo:
+        return None
+    autor = datos.get("autor") or {}
+    nombre_autor = f"{autor.get('nombres', '')} {autor.get('apellidos', '')}".strip()
+    genero = obra.get("genero") or autor.get("genero_principal", "Literatura")
+    periodo = str(obra["fecha_publicacion"]) if obra.get("fecha_publicacion") else ""
+    editorial = obra.get("editorial", "")
+    lugar = _construir_lugar(autor, prefijo="lugar_nacimiento") or "Venezuela"
+    imagenes, audios, pdfs = _clasificar_multimedia(autor, datos.get("multimedia", []))
+    return {
+        "tipo": "obra",
+        "nombre": titulo,
+        "disciplina": genero,
+        "periodo": periodo,
+        "lugar": editorial or lugar,
+        "autor": nombre_autor or None,
+        "descripcion": obra.get("descripcion") or None,
+        "imagenes": imagenes or None,
+        "audios": audios or None,
+        "pdfs": pdfs or None,
+    }
+
+
+def _metadata_mito(datos: dict) -> Optional[dict]:
+    """Tarjeta centrada en un Mito o Leyenda."""
+    mitos = datos.get("mitos") or []
+    if not mitos:
+        return None
+    mito = mitos[0]
+    titulo = mito.get("titulo", "").strip()
+    if not titulo:
+        return None
+    return {
+        "tipo": "mito",
+        "nombre": titulo,
+        "disciplina": "Mito / Leyenda",
+        "periodo": "",
+        "lugar": mito.get("region") or "Estado Bolívar",
+        "descripcion": mito.get("descripcion") or mito.get("tema_principal") or None,
+        "imagenes": None,
+        "audios": None,
+        "pdfs": None,
+    }
+
+
+def _metadata_critica(datos: dict) -> Optional[dict]:
+    """Tarjeta centrada en una Crítica literaria."""
+    criticas = datos.get("criticas") or []
+    if not criticas:
+        return None
+    critica = criticas[0]
+    titulo = critica.get("titulo", "").strip()
+    if not titulo:
+        return None
+    autor_critica = critica.get("autor_critica", "")
+    autor_ctx = datos.get("autor") or {}
+    nombre_autor = f"{autor_ctx.get('nombres', '')} {autor_ctx.get('apellidos', '')}".strip()
+    return {
+        "tipo": "critica",
+        "nombre": titulo,
+        "disciplina": "Crítica Literaria",
+        "periodo": str(critica.get("fecha_publicacion", "")),
+        "lugar": autor_critica or nombre_autor or "Venezuela",
+        "descripcion": critica.get("descripcion_resumen") or None,
+        "imagenes": None,
+        "audios": None,
+        "pdfs": None,
+    }
+
+
+def _metadata_agrupacion(datos: dict) -> Optional[dict]:
+    """Tarjeta centrada en una Agrupación literaria."""
+    agrupaciones = datos.get("agrupaciones") or []
+    if not agrupaciones:
+        return None
+    ag = agrupaciones[0]
+    nombre = ag.get("nombre", "").strip()
+    if not nombre:
+        return None
+    return {
+        "tipo": "agrupacion",
+        "nombre": nombre,
+        "disciplina": "Agrupación Literaria",
+        "periodo": str(ag.get("periodo", "")),
+        "lugar": ag.get("ciudad") or "Estado Bolívar",
+        "descripcion": ag.get("caracteristica_general") or None,
+        "imagenes": None,
+        "audios": None,
+        "pdfs": None,
+    }
+
+
+def _metadata_documento(datos: dict) -> Optional[dict]:
+    """Tarjeta para un DocumentoPDF sin entidad literaria asociada."""
+    doc = datos.get("documento")
+    if not doc:
+        return None
+    nombre = doc.get("nombre") or doc.get("doc_id", "").strip()
+    if not nombre:
+        return None
+    return {
+        "tipo": "documento",
+        "nombre": nombre,
+        "disciplina": "Documento PDF",
+        "periodo": "",
+        "lugar": "Estado Bolívar",
+        "imagenes": None,
+        "audios": None,
+        "pdfs": None,
+    }
+
+
+# Mantener alias para compatibilidad con código externo que aún los importe
+def construir_metadata_autor(datos: dict) -> Optional[dict]:
+    """Alias de compatibilidad → usa _metadata_autor."""
+    return _metadata_autor(datos)
+
+
+def construir_metadata_obra(datos: dict) -> Optional[dict]:
+    """Alias de compatibilidad → usa _metadata_obra."""
+    return _metadata_obra(datos)
+
+
 
 
 # ─── Funciones auxiliares privadas ────────────────────────────────

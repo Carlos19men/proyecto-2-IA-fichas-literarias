@@ -16,10 +16,13 @@ export interface ChatMessage {
   literaryCard?: {
     respuesta_texto: string;
     metadata: {
+      tipo?: string;       // "autor" | "obra" | "mito" | "critica" | "agrupacion" | "documento"
       nombre: string;
       disciplina: string;
       periodo: string;
       lugar: string;
+      autor?: string;      // solo cuando tipo === "obra"
+      descripcion?: string;
       imagen?: string;
       imagenes?: string[];
       audios?: string[];

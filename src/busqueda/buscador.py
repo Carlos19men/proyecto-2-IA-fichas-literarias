@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 from src.database.connection import db
 from src.config import Config
 from src.busqueda.enriquecimiento import enriquecer_autor, enriquecer_obra
-from src.busqueda.formateador import formatear_contexto, construir_metadata_autor
+from src.busqueda.formateador import formatear_contexto, construir_metadata_inteligente
 
 try:
     # pyrefly: ignore [missing-import]
@@ -515,11 +515,24 @@ Pregunta del usuario: {query}"""),
 
     @staticmethod
     def _generar_preguntas_relacionadas(datos: dict) -> List[str]:
-        """Genera preguntas de seguimiento basadas en los datos encontrados."""
+        """Genera preguntas de seguimiento coherentes con la entidad principal encontrada."""
         preguntas = []
+
+        # --- Obra como foco principal ---
+        obra = datos.get("obra")
+        if obra and not datos.get("autor") or (obra and datos.get("_primary_tipo") == "Obra"):
+            titulo = obra.get("titulo", "la obra")
+            preguntas.append(f'¿De qué trata "{titulo}"?')
+            autor = datos.get("autor") or {}
+            nombre_autor = f"{autor.get('nombres', '')} {autor.get('apellidos', '')}".strip()
+            if nombre_autor:
+                preguntas.append(f"¿Qué otras obras escribió {nombre_autor}?")
+            preguntas.append(f"¿Qué críticas existen sobre \"{titulo}\"?")
+            return preguntas[:3]
+
+        # --- Autor como foco principal ---
         autor = datos.get("autor") or {}
         nombre = f"{autor.get('nombres', '')} {autor.get('apellidos', '')}".strip()
-
         if nombre:
             preguntas.append(f"¿Qué obras escribió {nombre}?")
             if datos.get("agrupaciones"):
@@ -527,18 +540,47 @@ Pregunta del usuario: {query}"""),
                 preguntas.append(f"¿Qué fue {ag.get('nombre', 'su agrupación literaria')}?")
             if datos.get("criticas"):
                 preguntas.append(f"¿Qué críticas existen sobre {nombre}?")
-            if datos.get("mitos"):
+            elif datos.get("mitos"):
                 mito = datos["mitos"][0]
                 preguntas.append(f'¿De qué trata "{mito.get("titulo", "el mito")}"?')
+            return preguntas[:3]
 
-        if not preguntas:
-            preguntas = [
-                "¿Qué autores hay del Estado Bolívar?",
-                "¿Qué es la literatura guayanesa?",
-                "¿Qué agrupaciones literarias existen?",
-            ]
+        # --- Mito/Leyenda como foco ---
+        mitos = datos.get("mitos") or []
+        if mitos:
+            mito = mitos[0]
+            titulo_mito = mito.get("titulo", "el mito")
+            preguntas.append(f'¿Cuál es el origen de "{titulo_mito}"?')
+            preguntas.append("¿Qué otros mitos y leyendas hay en la región?")
+            preguntas.append("¿Qué autores escriben sobre mitología guayanesa?")
+            return preguntas[:3]
 
-        return preguntas[:3]
+        # --- Crítica como foco ---
+        criticas = datos.get("criticas") or []
+        if criticas:
+            critica = criticas[0]
+            titulo_crit = critica.get("titulo", "la crítica")
+            preguntas.append(f'¿Quién escribió "{titulo_crit}"?')
+            preguntas.append("¿Qué otras críticas literarias existen?")
+            preguntas.append("¿Qué autores han sido objeto de crítica literaria?")
+            return preguntas[:3]
+
+        # --- Agrupación como foco ---
+        agrupaciones = datos.get("agrupaciones") or []
+        if agrupaciones:
+            ag = agrupaciones[0]
+            nombre_ag = ag.get("nombre", "la agrupación")
+            preguntas.append(f"¿Quiénes integraban {nombre_ag}?")
+            preguntas.append("¿Qué otras agrupaciones literarias existen en Guayana?")
+            preguntas.append("¿Qué publicaciones produjo este grupo?")
+            return preguntas[:3]
+
+        # --- Fallback genérico ---
+        return [
+            "¿Qué autores hay del Estado Bolívar?",
+            "¿Qué es la literatura guayanesa?",
+            "¿Qué agrupaciones literarias existen?",
+        ]
 
     # ─── Punto de entrada principal ───────────────────────────────
 
@@ -618,6 +660,9 @@ Pregunta del usuario: {query}"""),
                     key=lambda r: 0 if r["tipo"] == "Chunk" else (1 if r["tipo"] == "Obra" else 2),
                 )[:enrich_n]
 
+            # Tipo del resultado mejor rankeado (para decidir la metadata)
+            primary_tipo = unicos[0]["tipo"] if unicos else "general"
+
             for cand in candidatos:
                 if intent == "contenido" and cand["tipo"] == "Obra":
                     from src.busqueda.enriquecimiento import enriquecer_obra
@@ -625,7 +670,7 @@ Pregunta del usuario: {query}"""),
                 else:
                     parcial = self._enriquecer_por_tipo(session, cand["tipo"], cand["nodo"])
                 if not datos_enriquecidos:
-                    datos_enriquecidos = parcial
+                    datos_enriquecidos = dict(parcial)
                 else:
                     for key in ("chunks", "obras", "criticas", "agrupaciones", "mitos", "multimedia"):
                         if key in parcial:
@@ -652,12 +697,16 @@ Pregunta del usuario: {query}"""),
             if chunks_ctx:
                 datos_enriquecidos["chunks"] = chunks_ctx[:6]
 
-            # Evitar tarjeta de autor ajeno en preguntas sobre el libro
-            metadata = None
-            if intent != "contenido":
-                metadata = construir_metadata_autor(datos_enriquecidos)
-            elif datos_enriquecidos.get("autor") and not chunks_ctx:
-                metadata = construir_metadata_autor(datos_enriquecidos)
+            # Guardar el tipo primario para que las preguntas relacionadas lo usen
+            datos_enriquecidos["_primary_tipo"] = primary_tipo
+
+            # Construir metadata de forma inteligente: muestra la tarjeta del tipo
+            # de entidad realmente encontrada, no siempre la del autor.
+            # En intent "contenido" con chunks presentes no mostramos tarjeta lateral.
+            if intent == "contenido" and chunks_ctx:
+                metadata = None
+            else:
+                metadata = construir_metadata_inteligente(datos_enriquecidos, primary_tipo)
 
             # 5. Formatear contexto y sintetizar respuesta
             contexto = formatear_contexto(datos_enriquecidos)
@@ -847,9 +896,16 @@ Pregunta del usuario: {query}"""),
 
         elif tipo == "Obra":
             datos_obra = enriquecer_obra(session, nodo)
+            # Devuelve la obra como foco principal, con el autor como contexto.
+            # No hace pivot al autor para no perder la información de la obra.
+            resultado = {
+                "obra": nodo,
+                "obras": [nodo],
+                "multimedia": datos_obra.get("multimedia", []),
+            }
             if datos_obra.get("autor"):
-                return enriquecer_autor(session, datos_obra["autor"])
-            return {"obra": nodo, "obras": [nodo]}
+                resultado["autor"] = datos_obra["autor"]
+            return resultado
 
         elif tipo == "Critica":
             return self._enriquecer_desde_critica(session, nodo)
@@ -865,8 +921,12 @@ Pregunta del usuario: {query}"""),
 
         elif tipo == "Chunk":
             enriquecido = self._enriquecer_chunk(session, nodo)
-            # Preferir entidad literaria si el documento está vinculado
+            # Incluir la entidad vinculada como contexto sin pivotar el foco al autor
             entidad = enriquecido.get("entidad")
+            base: Dict[str, Any] = {
+                "chunks": [enriquecido],
+                "documento": enriquecido.get("documento"),
+            }
             if entidad:
                 labels = []
                 try:
@@ -877,11 +937,15 @@ Pregunta del usuario: {query}"""),
                     labels = list(lab["labels"]) if lab else []
                 except Exception:
                     labels = []
+                # Guardar la entidad en la clave correcta sin reemplazar el foco
                 if "Autor" in labels:
-                    base = enriquecer_autor(session, entidad)
-                    base["chunks"] = [enriquecido]
-                    return base
-            return {"chunks": [enriquecido], "documento": enriquecido.get("documento")}
+                    base["autor"] = entidad
+                elif "Obra" in labels:
+                    base["obra"] = entidad
+                    base["obras"] = [entidad]
+                elif "MitoLeyenda" in labels:
+                    base["mitos"] = [entidad]
+            return base
 
         elif tipo == "DocumentoPDF":
             return {"documento": nodo}
@@ -891,7 +955,11 @@ Pregunta del usuario: {query}"""),
             return {tipo.lower(): [nodo]}
 
     def _enriquecer_desde_critica(self, session, nodo_critica: dict) -> dict:
-        """Busca el autor relacionado a la crítica y enriquece desde él."""
+        """
+        Retorna la crítica como foco principal.
+        El autor asociado se incluye como contexto, sin hacer pivot completo a su ficha.
+        """
+        resultado: Dict[str, Any] = {"criticas": [nodo_critica]}
         try:
             records = session.run(
                 """
@@ -904,28 +972,44 @@ Pregunta del usuario: {query}"""),
             if record:
                 autor_nodo = dict(record["a"])
                 autor_nodo.pop("embedding", None)
-                return enriquecer_autor(session, autor_nodo)
+                # El autor es contexto, no reemplaza la crítica como foco
+                resultado["autor"] = autor_nodo
         except Exception as e:
             logger.warning("Error al enriquecer desde crítica: %s", e)
-
-        return {"criticas": [nodo_critica]}
+        return resultado
 
     def _enriquecer_desde_multimedia(self, session, nodo_multimedia: dict) -> dict:
-        """Busca el autor u obra relacionado al nodo multimedia y enriquece desde ahí."""
+        """
+        Retorna el nodo multimedia como foco principal.
+        La entidad vinculada (autor u obra) se incluye como contexto.
+        """
+        resultado: Dict[str, Any] = {"multimedia": [nodo_multimedia]}
         try:
-            records = session.run(
+            # Primero intentar vinculación con Autor
+            rec_autor = session.run(
                 """
                 MATCH (m:Multimedia {fichaId: $fichaId})-[:ASOCIADA_A]->(a:Autor)
                 RETURN a LIMIT 1
                 """,
                 fichaId=nodo_multimedia.get("fichaId"),
-            )
-            record = records.single()
-            if record:
-                autor_nodo = dict(record["a"])
+            ).single()
+            if rec_autor:
+                autor_nodo = dict(rec_autor["a"])
                 autor_nodo.pop("embedding", None)
-                return enriquecer_autor(session, autor_nodo)
+                resultado["autor"] = autor_nodo
+                return resultado
+            # Si no hay autor, intentar vinculación con Obra
+            rec_obra = session.run(
+                """
+                MATCH (m:Multimedia {fichaId: $fichaId})-[:ASOCIADA_A]->(o:Obra)
+                RETURN o LIMIT 1
+                """,
+                fichaId=nodo_multimedia.get("fichaId"),
+            ).single()
+            if rec_obra:
+                obra_nodo = dict(rec_obra["o"])
+                obra_nodo.pop("embedding", None)
+                resultado["obra"] = obra_nodo
         except Exception as e:
             logger.warning("Error al enriquecer desde multimedia: %s", e)
-
-        return {"multimedia": [nodo_multimedia]}
+        return resultado
