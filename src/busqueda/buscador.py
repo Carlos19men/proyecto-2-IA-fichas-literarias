@@ -94,7 +94,19 @@ def _escapar_lucene(texto: str) -> str:
 def detectar_intencion(query: str) -> str:
     """Heurística ligera: identidad / obra / contenido documental / general."""
     q = (query or "").lower()
-    if any(w in q for w in ("protagonista", "página", "pagina", "capítulo", "capitulo", "extracto", "cita", "texto del", "en el libro", "pdf")):
+    if any(w in q for w in (
+        # Acceso a texto / documento
+        "página", "pagina", "capítulo", "capitulo", "extracto", "cita",
+        "texto del", "en el libro", "pdf",
+        # Contenido narrativo y personajes
+        "protagonista", "personaje", "personajes", "trama", "argumento",
+        "sinopsis", "de qué trata", "de que trata", "qué pasa", "que pasa",
+        "qué ocurre", "que ocurre", "historia de", "narra", "narra sobre",
+        "cuenta", "cuenta sobre", "relata", "describe",
+        # Estructura y elementos literarios
+        "final de", "inicio de", "comienzo de", "desenlace", "clímax",
+        "climax", "conflicto", "tema de", "motivo",
+    )):
         return "contenido"
     if any(w in q for w in ("obra", "novela", "poemario", "cuento", "título", "titulo", "publicó", "publico")):
         return "obra"
@@ -356,7 +368,13 @@ class GraphRAGSearcher:
         resultados: List[Dict[str, Any]],
         query: str,
     ) -> List[str]:
-        """Resuelve doc_id de PDFs ligados a obras mencionadas o rankeadas."""
+        """Resuelve doc_id de PDFs ligados a obras mencionadas o rankeadas.
+
+        Tres vías de resolución (de mayor a menor confianza):
+          1. Relación REFERENCIA_A confirmada (obra vinculada al subir el PDF)
+          2. Chunks del PDF que ya aparecieron en los resultados globales
+          3. Fallback: nombre del DocumentoPDF contiene palabras de la consulta
+        """
         doc_ids: List[str] = []
         ficha_ids = []
         for r in resultados:
@@ -369,7 +387,7 @@ class GraphRAGSearcher:
                 if did and did not in doc_ids:
                     doc_ids.append(did)
 
-        # Obras cuyo título aparece en la pregunta
+        # Vía 1: Obras cuyo título aparece en la pregunta → REFERENCIA_A
         qlow = (query or "").lower()
         try:
             for rec in session.run(
@@ -400,7 +418,30 @@ class GraphRAGSearcher:
                         doc_ids.append(rec["doc_id"])
             except Exception as e:
                 logger.warning("Error resolviendo DocumentoPDF de obras: %s", e)
+
+        # Vía 3 (fallback): PDFs no vinculados cuyo nombre coincide con palabras
+        # significativas de la consulta (≥5 chars). Permite encontrar PDFs huérfanos.
+        if not doc_ids:
+            palabras = [p for p in qlow.split() if len(p) >= 5]
+            if palabras:
+                try:
+                    for rec in session.run(
+                        """
+                        MATCH (d:DocumentoPDF)
+                        WHERE d.nombre IS NOT NULL
+                        RETURN d.doc_id AS doc_id, toLower(d.nombre) AS nombre
+                        LIMIT 100
+                        """
+                    ):
+                        nombre_doc = rec["nombre"] or ""
+                        if any(p in nombre_doc for p in palabras):
+                            if rec["doc_id"] and rec["doc_id"] not in doc_ids:
+                                doc_ids.append(rec["doc_id"])
+                except Exception as e:
+                    logger.warning("Error en fallback por nombre de documento: %s", e)
+
         return doc_ids
+
 
     # ─── Búsqueda vectorial ───────────────────────────────────────
 
@@ -474,6 +515,10 @@ REGLAS:
   e indica la página cuando aparezca. Responde la pregunta con esos fragmentos.
 - Si el contexto asocia una obra a un autor (p. ej. Celestino Peraza), usa ese vínculo;
   no lo sustituyas por otro autor del historial.
+- IMPORTANTE: El "Protagonista" o "Personajes" de una obra son los personajes ficticios o
+  reales que aparecen EN la obra, NO el autor que la escribió. Nunca confundas al autor
+  con el protagonista. Si el contexto no incluye un campo "Protagonista" o "Personajes"
+  para la obra, di que no tienes esa información específica en la base de datos.
 - Solo di que "no tienes información" o "no está en la base de datos" si el contexto
   no tiene fragmentos ni datos relevantes al tema preguntado.
 - Si el contexto tiene datos parciales, preséntalos sin inventar.

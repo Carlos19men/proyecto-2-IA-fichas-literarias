@@ -39,27 +39,91 @@ def formatear_contexto(datos_enriquecidos: dict) -> str:
         _agregar_si_existe(partes, autor, "contexto_vivio", "Contexto")
         _agregar_si_existe(partes, autor, "tematica_principal", "Temática principal")
         _agregar_si_existe(partes, autor, "genero_principal", "Género principal")
+        _agregar_si_existe(partes, autor, "text", "Resumen biográfico")
+
+        # Familiares destacados
+        familiares = autor.get("familiares_destacados")
+        if familiares:
+            if isinstance(familiares, list) and familiares:
+                fam_str = "; ".join(
+                    f"{f.get('nombres', '')} {f.get('apellidos', '')} ({f.get('rol', '')})".strip()
+                    for f in familiares if isinstance(f, dict)
+                )
+                if fam_str:
+                    partes.append(f"  Familiares destacados: {fam_str}")
+            elif isinstance(familiares, str) and familiares:
+                partes.append(f"  Familiares destacados: {familiares}")
 
     for o in datos_enriquecidos.get("obras", []):
         partes.append(f"\nOBRA: {o.get('titulo', 'Sin título')}")
         _agregar_si_existe(partes, o, "genero", "Género")
+        _agregar_si_existe(partes, o, "subgenero", "Subgénero")
         _agregar_si_existe(partes, o, "fecha_publicacion", "Publicación")
         _agregar_si_existe(partes, o, "editorial", "Editorial")
+        lugar_pub = _construir_lugar(o, prefijo="lugar_publicacion")
+        if lugar_pub:
+            partes.append(f"  Lugar de publicación: {lugar_pub}")
+        _agregar_si_existe(partes, o, "idioma_original", "Idioma")
         _agregar_si_existe(partes, o, "descripcion", "Descripción")
+        _agregar_si_existe(partes, o, "protagonista", "Protagonista")
+        _agregar_si_existe(partes, o, "personajes", "Personajes")
 
     for c in datos_enriquecidos.get("criticas", []):
         partes.append(f"\nCRÍTICA: {c.get('titulo', 'Sin título')}")
+        _agregar_si_existe(partes, c, "tipo", "Tipo")
         _agregar_si_existe(partes, c, "autor_critica", "Autor de la crítica")
+        _agregar_si_existe(partes, c, "autor", "Crítico")
+        _agregar_si_existe(partes, c, "fecha_publicacion", "Fecha")
+        _agregar_si_existe(partes, c, "referencia_bibliografica", "Referencia")
         _agregar_si_existe(partes, c, "descripcion_resumen", "Resumen")
 
     for ag in datos_enriquecidos.get("agrupaciones", []):
         partes.append(f"\nAGRUPACIÓN: {ag.get('nombre', 'Sin nombre')}")
+        _agregar_si_existe(partes, ag, "fecha_inicio", "Fecha de inicio")
+        _agregar_si_existe(partes, ag, "fecha_culminacion", "Fecha de culminación")
+        lugar_enc = _construir_lugar(ag, prefijo="lugar_encuentros")
+        if lugar_enc:
+            partes.append(f"  Lugar de encuentros: {lugar_enc}")
         _agregar_si_existe(partes, ag, "caracteristica_general", "Característica")
+        _agregar_si_existe(partes, ag, "actividades", "Actividades")
+        # Integrantes
+        integrantes = ag.get("integrantes")
+        if integrantes:
+            if isinstance(integrantes, list) and integrantes:
+                int_str = "; ".join(
+                    f"{i.get('nombres', '')} {i.get('apellidos', '')}".strip()
+                    for i in integrantes if isinstance(i, dict)
+                )
+                if int_str:
+                    partes.append(f"  Integrantes: {int_str}")
+            elif isinstance(integrantes, str) and integrantes:
+                partes.append(f"  Integrantes: {integrantes}")
+        # Publicaciones de la agrupación
+        publicaciones = ag.get("publicaciones")
+        if publicaciones:
+            if isinstance(publicaciones, list) and publicaciones:
+                pub_str = "; ".join(
+                    f"{p.get('titulo', '')} ({p.get('anio', '')})".strip()
+                    for p in publicaciones if isinstance(p, dict)
+                )
+                if pub_str:
+                    partes.append(f"  Publicaciones: {pub_str}")
+            elif isinstance(publicaciones, str) and publicaciones:
+                partes.append(f"  Publicaciones: {publicaciones}")
 
     for m in datos_enriquecidos.get("mitos", []):
         partes.append(f"\nMITO/LEYENDA: {m.get('titulo', 'Sin título')}")
-        _agregar_si_existe(partes, m, "descripcion", "Descripción")
+        _agregar_si_existe(partes, m, "comunidad_creadora", "Comunidad creadora")
+        _agregar_si_existe(partes, m, "idioma_original", "Idioma original")
+        lugar_dif = _construir_lugar(m, prefijo="lugar_difusion")
+        if lugar_dif:
+            partes.append(f"  Lugar de difusión: {lugar_dif}")
         _agregar_si_existe(partes, m, "tema_principal", "Tema")
+        _agregar_si_existe(partes, m, "descripcion", "Descripción")
+        _agregar_si_existe(partes, m, "obra_referencia", "Fuente bibliográfica")
+        texto_completo = m.get("texto_completo")
+        if texto_completo:
+            partes.append(f"  Texto: {str(texto_completo)[:800]}")
 
     documento = datos_enriquecidos.get("documento")
     if documento:
