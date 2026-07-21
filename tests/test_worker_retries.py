@@ -10,10 +10,14 @@ from src.ingestion.pdf.models import JobState, PdfJobModel
 from src.ingestion.pdf.worker import PdfWorker
 
 
-def test_handle_job_failure_retries_then_fails():
-    worker = PdfWorker(worker_id="test-worker")
+@patch("src.ingestion.pdf.worker.PdfRepository")
+def test_handle_job_failure_retries_then_fails(mock_repo_cls):
+    """No requiere Mongo: PdfRepository se mockea en el constructor."""
     repo = MagicMock()
-    worker.repo = repo
+    mock_repo_cls.return_value = repo
+
+    worker = PdfWorker(worker_id="test-worker")
+    assert worker.repo is repo
 
     job = PdfJobModel(job_id="j1", doc_id="d1", attempts=Config.PDF_JOB_MAX_ATTEMPTS - 2)
     repo.get_job.return_value = job
