@@ -701,6 +701,9 @@ class MultimediaGrupoRequest(BaseModel):
     nombre: str
     tipo: Optional[str] = None
     doc_id: Optional[str] = None
+    # Destino jerárquico (PRO-33): autor|obra|mito|revista|antologia|raiz
+    destino: Optional[str] = None
+    titulo_destino: Optional[str] = None
 
 
 class GenerarFichaGrupoRequest(BaseModel):
@@ -920,27 +923,46 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
         resultado.ficha.autor.apellidos = partes[1] if len(partes) > 1 else ""
         resultado.ficha.autor.nombre_completo = request.nombre_autor.strip()
 
-    # Multimedia: del request + auto-derivada de archivos grandes/escaneados/PDF V2
+    # Multimedia: del request (con destino explícito) + auto de PDF/lote sin duplicar doc_id
+    docs_con_destino = {m.doc_id for m in request.multimedia if m.doc_id}
     todos_multimedia = list(request.multimedia) + [
         MultimediaGrupoRequest(
             nombre=m["nombre"],
             tipo=m.get("tipo"),
             doc_id=m.get("doc_id"),
+            destino=m.get("destino"),
+            titulo_destino=m.get("titulo_destino"),
         )
         for m in multimedia_auto
+        if not m.get("doc_id") or m.get("doc_id") not in docs_con_destino
     ]
-    if todos_multimedia:
-        items = []
-        for m in todos_multimedia:
-            item = {
-                "nombre": m.nombre,
-                "tipo": m.tipo or tipo_multimedia_por_extension(m.nombre),
-            }
-            if m.doc_id:
-                item["enlace"] = f"/api/documentos/{m.doc_id}/archivo"
-                item["doc_id"] = m.doc_id
-            items.append(item)
+    items: list[dict] = []
+    for m in todos_multimedia:
+        item = {
+            "nombre": m.nombre,
+            "tipo": m.tipo or tipo_multimedia_por_extension(m.nombre),
+        }
+        if m.doc_id:
+            item["enlace"] = f"/api/documentos/{m.doc_id}/archivo"
+            item["doc_id"] = m.doc_id
+        if m.destino:
+            item["destino"] = m.destino
+        if m.titulo_destino:
+            item["titulo_destino"] = m.titulo_destino
+        items.append(item)
+    if items:
         resultado.ficha = adjuntar_multimedia(resultado.ficha, items)
+
+    # Libros enteros: anotar destino en chunks para colgarlos de Obra/Revista/Mito
+    # (no se vuelcan a texto_completo). Demasiado_largo / PDF V2 ya aportaron chunks.
+    if resultado.ficha.chunks:
+        from src.ingestion.chunk_destino import anotar_chunks_con_destino
+
+        anotar_chunks_con_destino(
+            resultado.ficha.chunks,
+            multimedia_items=items,
+            ficha=resultado.ficha,
+        )
 
     return resultado.to_dict()
 

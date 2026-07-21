@@ -2,8 +2,22 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getSupportedExtensions, isMediaFile, isSupported } from "@/lib/file-converters";
-import { archivosDesdeInput, carpetaDe, expandirDataTransferItems, type ArchivoConRuta } from "@/lib/file-tree";
+import {
+  archivosDesdeInput,
+  carpetaDe,
+  expandirDataTransferItems,
+  hijoDeRuta,
+  type ArchivoConRuta,
+} from "@/lib/file-tree";
 import { agruparPorClave, type ItemAgrupable } from "@/lib/entity-grouping";
+import {
+  destinoRaizDesdeTipo,
+  grupoTieneContenido,
+  quitarMediaDeGrupo,
+  tituloHijoLegible,
+  type MultimediaPayloadItem,
+  type SlotHijo,
+} from "@/lib/hierarchical-grouping";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -32,6 +46,8 @@ import {
   Video,
   AlertTriangle,
   ArrowLeft,
+  Plus,
+  BookOpen,
 } from "lucide-react";
 
 const MODELOS = [
@@ -43,6 +59,10 @@ const MODELOS = [
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 const NUEVO_GRUPO = "__nuevo_grupo__";
+/** Mover multimedia a la raíz del grupo (autor/mito/revista). */
+const DESTINO_RAIZ = "__raiz__";
+/** Crear un slot de obra nuevo al asignar multimedia. */
+const NUEVA_OBRA = "__nueva_obra__";
 
 type TipoContenido = "texto" | "multimedia";
 
@@ -84,6 +104,8 @@ interface ArchivoProcesado {
   file: File;
   rutaRelativa: string;
   carpeta: string | null;
+  /** Segundo segmento de carpeta (obra), si la ruta es Raiz/Hijo/archivo. */
+  hijoCarpeta: string | null;
   tipo: TipoContenido;
   status: "procesando" | "listo" | "error" | "indexando";
   error?: string;
@@ -107,7 +129,31 @@ interface Grupo {
   nombre: string;
   origen: "carpeta" | "propuesto" | "manual";
   archivoIds: string[];
+  /** Multimedia de la entidad raíz (autor / mito / revista). */
   multimediaIds: string[];
+  /** Slots hijos (v1: obras) con su propia multimedia. */
+  hijos: SlotHijo[];
+}
+
+function grupoVacio(): Pick<Grupo, "multimediaIds" | "hijos"> {
+  return { multimediaIds: [], hijos: [] };
+}
+
+/** Clona hijos y asegura un slot de obra por título. Devuelve el índice del slot. */
+function asegurarSlotObra(hijos: SlotHijo[], tituloRaw: string): { hijos: SlotHijo[]; index: number } {
+  const titulo = tituloHijoLegible(tituloRaw);
+  const cloned = hijos.map((h) => ({ ...h, multimediaIds: [...h.multimediaIds] }));
+  const index = cloned.findIndex(
+    (h) => h.titulo.toLowerCase() === titulo.toLowerCase() || h.titulo.toLowerCase() === tituloRaw.toLowerCase(),
+  );
+  if (index >= 0) return { hijos: cloned, index };
+  cloned.push({
+    id: generarId("obra"),
+    tipo: "obra",
+    titulo,
+    multimediaIds: [],
+  });
+  return { hijos: cloned, index: cloned.length - 1 };
 }
 
 interface Conflicto {
@@ -189,6 +235,7 @@ export function FichaDropzone() {
       file,
       rutaRelativa,
       carpeta: carpetaDe(rutaRelativa),
+      hijoCarpeta: hijoDeRuta(rutaRelativa),
       tipo: isMediaFile(file.name) ? "multimedia" : "texto",
       // Media files are immediately ready; text files wait for backend response.
       status: isMediaFile(file.name) ? "listo" : "procesando",
@@ -464,7 +511,7 @@ export function FichaDropzone() {
         nombre: carpeta,
         origen: "carpeta",
         archivoIds: lista.map((a) => a.id),
-        multimediaIds: [],
+        ...grupoVacio(),
       });
     }
 
@@ -481,7 +528,7 @@ export function FichaDropzone() {
         nombre: unico.file.name,
         origen: "manual",
         archivoIds: [unico.id],
-        multimediaIds: [],
+        ...grupoVacio(),
       });
     } else if (textoSueltos.length >= 2) {
       // Use metadata already stored by /api/preparar-lote (no extra API call needed).
@@ -503,27 +550,31 @@ export function FichaDropzone() {
             : cluster.claveRepresentativa,
           origen: archivosCluster.length > 1 ? "propuesto" : "manual",
           archivoIds: archivosCluster.map((a) => a.id),
-          multimediaIds: [],
+          ...grupoVacio(),
         });
       }
     }
 
-    // 3. Multimedia: si viene de una carpeta con grupo de texto, se adjunta ahí.
-    //    Si viene suelta y solo hay un grupo en total, se adjunta automáticamente.
-    //    En cualquier otro caso queda "sin asignar" para que el usuario decida.
+    // 3. Multimedia: carpeta → grupo; subcarpeta → slot obra; suelta → un solo grupo o sin asignar.
     const sinAsignar: string[] = [];
     for (const media of mediaListos) {
+      let grupoDestino: Grupo | undefined;
       if (media.carpeta) {
-        const grupoCarpeta = nuevosGrupos.find((g) => g.origen === "carpeta" && g.nombre === media.carpeta);
-        if (grupoCarpeta) {
-          grupoCarpeta.multimediaIds.push(media.id);
-          continue;
-        }
+        grupoDestino = nuevosGrupos.find((g) => g.origen === "carpeta" && g.nombre === media.carpeta);
       }
-      if (nuevosGrupos.length === 1) {
-        nuevosGrupos[0].multimediaIds.push(media.id);
-      } else {
+      if (!grupoDestino && nuevosGrupos.length === 1) {
+        grupoDestino = nuevosGrupos[0];
+      }
+      if (!grupoDestino) {
         sinAsignar.push(media.id);
+        continue;
+      }
+      if (media.hijoCarpeta) {
+        const { hijos, index } = asegurarSlotObra(grupoDestino.hijos, media.hijoCarpeta);
+        hijos[index].multimediaIds.push(media.id);
+        grupoDestino.hijos = hijos;
+      } else {
+        grupoDestino.multimediaIds.push(media.id);
       }
     }
 
@@ -537,13 +588,13 @@ export function FichaDropzone() {
 
   const moverArchivo = (archivoId: string, esMultimedia: boolean, destino: string) => {
     setGrupos((prev) => {
-      let sinOrigen = prev.map((g) => ({
-        ...g,
-        archivoIds: esMultimedia ? g.archivoIds : g.archivoIds.filter((id) => id !== archivoId),
-        multimediaIds: esMultimedia ? g.multimediaIds.filter((id) => id !== archivoId) : g.multimediaIds,
-      }));
-      // Elimina grupos que quedaron completamente vacíos tras mover su único archivo.
-      sinOrigen = sinOrigen.filter((g) => g.archivoIds.length > 0 || g.multimediaIds.length > 0);
+      let sinOrigen = prev.map((g) => {
+        if (!esMultimedia) {
+          return { ...g, archivoIds: g.archivoIds.filter((id) => id !== archivoId) };
+        }
+        return quitarMediaDeGrupo(g, archivoId);
+      });
+      sinOrigen = sinOrigen.filter(grupoTieneContenido);
 
       if (destino === NUEVO_GRUPO) {
         const archivo = archivoPorId.get(archivoId);
@@ -553,6 +604,7 @@ export function FichaDropzone() {
           origen: "manual",
           archivoIds: esMultimedia ? [] : [archivoId],
           multimediaIds: esMultimedia ? [archivoId] : [],
+          hijos: [],
         });
         return sinOrigen;
       }
@@ -573,24 +625,85 @@ export function FichaDropzone() {
     }
   };
 
+  /** Reasigna multimedia dentro del mismo grupo: raíz, obra existente o nueva obra. */
+  const moverMediaEnGrupo = (grupoId: string, archivoId: string, destinoSlot: string) => {
+    setGrupos((prev) =>
+      prev.map((g) => {
+        if (g.id !== grupoId) return g;
+        const limpio = quitarMediaDeGrupo(g, archivoId);
+        if (destinoSlot === DESTINO_RAIZ) {
+          return { ...limpio, multimediaIds: [...limpio.multimediaIds, archivoId] };
+        }
+        if (destinoSlot === NUEVA_OBRA) {
+          const archivo = archivoPorId.get(archivoId);
+          const tituloBase = archivo?.hijoCarpeta || archivo?.file.name.replace(/\.[^.]+$/, "") || "Nueva obra";
+          const { hijos, index } = asegurarSlotObra(limpio.hijos, tituloBase);
+          if (!hijos[index].multimediaIds.includes(archivoId)) {
+            hijos[index].multimediaIds.push(archivoId);
+          }
+          return { ...limpio, hijos };
+        }
+        const hijos = limpio.hijos.map((h) =>
+          h.id === destinoSlot ? { ...h, multimediaIds: [...h.multimediaIds, archivoId] } : h,
+        );
+        return { ...limpio, hijos };
+      }),
+    );
+    setSinAsignarMultimedia((prev) => prev.filter((id) => id !== archivoId));
+  };
+
   const asignarMultimediaSuelta = (archivoId: string, grupoId: string) => {
     setSinAsignarMultimedia((prev) => prev.filter((id) => id !== archivoId));
-    setGrupos((prev) => prev.map((g) => (g.id === grupoId ? { ...g, multimediaIds: [...g.multimediaIds, archivoId] } : g)));
+    const archivo = archivoPorId.get(archivoId);
+    setGrupos((prev) =>
+      prev.map((g) => {
+        if (g.id !== grupoId) return g;
+        if (archivo?.hijoCarpeta) {
+          const { hijos, index } = asegurarSlotObra(g.hijos, archivo.hijoCarpeta);
+          if (!hijos[index].multimediaIds.includes(archivoId)) {
+            hijos[index].multimediaIds.push(archivoId);
+          }
+          return { ...g, hijos };
+        }
+        return { ...g, multimediaIds: [...g.multimediaIds, archivoId] };
+      }),
+    );
   };
 
   const renombrarGrupo = (grupoId: string, nombre: string) => {
     setGrupos((prev) => prev.map((g) => (g.id === grupoId ? { ...g, nombre } : g)));
   };
 
+  const renombrarObra = (grupoId: string, hijoId: string, titulo: string) => {
+    setGrupos((prev) =>
+      prev.map((g) =>
+        g.id === grupoId
+          ? { ...g, hijos: g.hijos.map((h) => (h.id === hijoId ? { ...h, titulo } : h)) }
+          : g,
+      ),
+    );
+  };
+
+  const agregarObraAlGrupo = (grupoId: string) => {
+    setGrupos((prev) =>
+      prev.map((g) => {
+        if (g.id !== grupoId) return g;
+        const { hijos } = asegurarSlotObra(g.hijos, `Obra ${g.hijos.length + 1}`);
+        return { ...g, hijos };
+      }),
+    );
+  };
+
   const quitarArchivoDelAnalisis = (archivoId: string, esMultimedia: boolean) => {
     setGrupos((prev) =>
       prev
-        .map((g) => ({
-          ...g,
-          archivoIds: esMultimedia ? g.archivoIds : g.archivoIds.filter((id) => id !== archivoId),
-          multimediaIds: esMultimedia ? g.multimediaIds.filter((id) => id !== archivoId) : g.multimediaIds,
-        }))
-        .filter((g) => g.archivoIds.length > 0 || g.multimediaIds.length > 0)
+        .map((g) => {
+          if (!esMultimedia) {
+            return { ...g, archivoIds: g.archivoIds.filter((id) => id !== archivoId) };
+          }
+          return quitarMediaDeGrupo(g, archivoId);
+        })
+        .filter(grupoTieneContenido),
     );
     setSinAsignarMultimedia((prev) => prev.filter((id) => id !== archivoId));
   };
@@ -629,11 +742,32 @@ export function FichaDropzone() {
       const archivosTexto = grupo.archivoIds
         .map((id) => archivoPorId.get(id))
         .filter((a): a is ArchivoProcesado => Boolean(a) && a.tipo === "texto" && Boolean(a.archivoId));
-      const archivosMedia = grupo.multimediaIds
-        .map((id) => archivoPorId.get(id))
-        .filter((a): a is ArchivoProcesado => Boolean(a));
 
-      const docsPendientes = archivosMedia.filter((a) => a.status === "indexando" || (a.docId && a.status !== "listo" && a.status !== "error"));
+      const tipoGrupo = tipoPredominanteGrupo(grupo.archivoIds, archivoPorId);
+      const destinoRaiz = destinoRaizDesdeTipo(tipoGrupo);
+
+      type MediaConDestino = { archivo: ArchivoProcesado; destino: MultimediaPayloadItem["destino"]; titulo_destino?: string };
+      const mediaConDestino: MediaConDestino[] = [];
+      for (const id of grupo.multimediaIds) {
+        const archivo = archivoPorId.get(id);
+        if (archivo) mediaConDestino.push({ archivo, destino: destinoRaiz });
+      }
+      for (const hijo of grupo.hijos) {
+        for (const id of hijo.multimediaIds) {
+          const archivo = archivoPorId.get(id);
+          if (archivo) {
+            mediaConDestino.push({
+              archivo,
+              destino: "obra",
+              titulo_destino: hijo.titulo,
+            });
+          }
+        }
+      }
+
+      const docsPendientes = mediaConDestino
+        .map((m) => m.archivo)
+        .filter((a) => a.status === "indexando" || (a.docId && a.status !== "listo" && a.status !== "error"));
       if (docsPendientes.length > 0) {
         toast({
           variant: "destructive",
@@ -645,8 +779,20 @@ export function FichaDropzone() {
 
       const documentoIds = [
         ...archivosTexto.filter((a) => a.docId).map((a) => a.docId!),
-        ...archivosMedia.filter((a) => a.docId && a.status === "listo").map((a) => a.docId!),
+        ...mediaConDestino
+          .filter((m) => m.archivo.docId && m.archivo.status === "listo")
+          .map((m) => m.archivo.docId!),
       ];
+
+      const multimediaPayload: MultimediaPayloadItem[] = mediaConDestino.map(({ archivo, destino, titulo_destino }) => {
+        const item: MultimediaPayloadItem = {
+          nombre: archivo.file.name,
+          destino,
+        };
+        if (titulo_destino) item.titulo_destino = titulo_destino;
+        if (archivo.docId) item.doc_id = archivo.docId;
+        return item;
+      });
 
       try {
         const res = await fetch(`${API_URL}/api/generar-ficha-grupo`, {
@@ -655,9 +801,7 @@ export function FichaDropzone() {
           body: JSON.stringify({
             archivo_ids: archivosTexto.filter((a) => a.archivoId).map((a) => a.archivoId!),
             documento_ids: documentoIds,
-            multimedia: archivosMedia
-              .filter((a) => !a.docId)
-              .map((a) => ({ nombre: a.file.name })),
+            multimedia: multimediaPayload,
             modelo,
             nombre_autor: gruposValidos.length === 1 && nombreAutor.trim() ? nombreAutor.trim() : undefined,
           }),
@@ -857,7 +1001,8 @@ export function FichaDropzone() {
 
         <p className="text-sm text-muted-foreground">
           Revisa cómo se agruparon los archivos antes de generar. Cada grupo se convertirá en{" "}
-          <strong>una sola ficha</strong>. Usa &quot;Mover a&quot; si algún archivo quedó en el grupo equivocado.
+          <strong>una sola ficha</strong>. El multimedia de la raíz queda en el autor (o mito/revista); el de
+          cada subcarpeta/obra se liga a ese libro. Usa &quot;Nivel&quot; para mover media entre raíz y obras.
         </p>
 
         {grupos.length === 1 && (
@@ -934,44 +1079,145 @@ export function FichaDropzone() {
                     </div>
                   );
                 })}
-                {grupo.multimediaIds.map((id) => {
-                  const archivo = archivoPorId.get(id);
-                  if (!archivo) return null;
-                  return (
-                    <div
-                      key={id}
-                      className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-md bg-muted/30 border border-dashed border-border"
+
+                <div className="pt-2 space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">Multimedia del autor / raíz</p>
+                  {grupo.multimediaIds.length === 0 && (
+                    <p className="text-xs text-muted-foreground/80 pl-1">Sin multimedia a nivel raíz.</p>
+                  )}
+                  {grupo.multimediaIds.map((id) => {
+                    const archivo = archivoPorId.get(id);
+                    if (!archivo) return null;
+                    return (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-md bg-muted/30 border border-dashed border-border"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {iconoMultimedia(archivo.file.name)}
+                          <span className="text-sm truncate max-w-[180px]">{archivo.file.name}</span>
+                          <Badge variant="outline" className="text-[10px]">
+                            raíz
+                          </Badge>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Select onValueChange={(v) => moverMediaEnGrupo(grupo.id, id, v)}>
+                            <SelectTrigger className="h-7 w-[130px] text-xs">
+                              <SelectValue placeholder="Nivel..." />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value={DESTINO_RAIZ}>Raíz del grupo</SelectItem>
+                              {grupo.hijos.map((h) => (
+                                <SelectItem key={h.id} value={h.id}>
+                                  Obra: {h.titulo}
+                                </SelectItem>
+                              ))}
+                              <SelectItem value={NUEVA_OBRA}>Nueva obra…</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Select onValueChange={(v) => moverArchivo(id, true, v)}>
+                            <SelectTrigger className="h-7 w-[120px] text-xs">
+                              <SelectValue placeholder="Grupo..." />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {opcionesDestino(grupo.id).map((g) => (
+                                <SelectItem key={g.id} value={g.id}>
+                                  {g.nombre}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <button
+                            onClick={() => quitarArchivoDelAnalisis(id, true)}
+                            className="text-muted-foreground hover:text-destructive"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-2 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-muted-foreground">Obras (multimedia del libro)</p>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => agregarObraAlGrupo(grupo.id)}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        {iconoMultimedia(archivo.file.name)}
-                        <span className="text-sm truncate max-w-[220px]">{archivo.file.name}</span>
-                        <Badge variant="outline" className="text-[10px]">
-                          multimedia
+                      <Plus className="h-3.5 w-3.5 mr-1" />
+                      Añadir obra
+                    </Button>
+                  </div>
+                  {grupo.hijos.length === 0 && (
+                    <p className="text-xs text-muted-foreground/80 pl-1">
+                      Sin obras. Subcarpetas tipo Autor/Libro/… crean slots automáticamente.
+                    </p>
+                  )}
+                  {grupo.hijos.map((hijo) => (
+                    <div key={hijo.id} className="rounded-md border border-border/80 p-2.5 space-y-1.5 bg-background/40">
+                      <div className="flex items-center gap-2">
+                        <BookOpen className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        <Input
+                          value={hijo.titulo}
+                          onChange={(e) => renombrarObra(grupo.id, hijo.id, e.target.value)}
+                          className="h-7 max-w-xs text-sm"
+                        />
+                        <Badge variant="secondary" className="text-[10px]">
+                          obra
                         </Badge>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <Select onValueChange={(v) => moverArchivo(id, true, v)}>
-                          <SelectTrigger className="h-7 w-[140px] text-xs">
-                            <SelectValue placeholder="Mover a..." />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {opcionesDestino(grupo.id).map((g) => (
-                              <SelectItem key={g.id} value={g.id}>
-                                {g.nombre}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <button
-                          onClick={() => quitarArchivoDelAnalisis(id, true)}
-                          className="text-muted-foreground hover:text-destructive"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      {hijo.multimediaIds.length === 0 && (
+                        <p className="text-xs text-muted-foreground pl-5">Sin multimedia en esta obra.</p>
+                      )}
+                      {hijo.multimediaIds.map((id) => {
+                        const archivo = archivoPorId.get(id);
+                        if (!archivo) return null;
+                        return (
+                          <div
+                            key={id}
+                            className="flex items-center justify-between gap-2 py-1.5 px-3 rounded-md bg-muted/30 border border-dashed border-border ml-2"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {iconoMultimedia(archivo.file.name)}
+                              <span className="text-sm truncate max-w-[180px]">{archivo.file.name}</span>
+                              <Badge variant="outline" className="text-[10px]">
+                                libro
+                              </Badge>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <Select onValueChange={(v) => moverMediaEnGrupo(grupo.id, id, v)}>
+                                <SelectTrigger className="h-7 w-[130px] text-xs">
+                                  <SelectValue placeholder="Nivel..." />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value={DESTINO_RAIZ}>Raíz del grupo</SelectItem>
+                                  {grupo.hijos.map((h) => (
+                                    <SelectItem key={h.id} value={h.id}>
+                                      Obra: {h.titulo}
+                                    </SelectItem>
+                                  ))}
+                                  <SelectItem value={NUEVA_OBRA}>Nueva obra…</SelectItem>
+                                </SelectContent>
+                              </Select>
+                              <button
+                                onClick={() => quitarArchivoDelAnalisis(id, true)}
+                                className="text-muted-foreground hover:text-destructive"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  );
-                })}
+                  ))}
+                </div>
+
                 {grupo.archivoIds.length === 0 && (
                   <p className="text-xs text-amber-600">
                     Este grupo no tiene archivos de texto: no se generará ninguna ficha para él.

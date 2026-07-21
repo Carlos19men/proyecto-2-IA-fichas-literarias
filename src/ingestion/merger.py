@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from src.ingestion.autor_utils import generar_resumen_autor, normalizar_texto_plano
-from src.ingestion.schemas import AutorSchema, FichaLiterariaSchema, Multimedia
+from src.ingestion.schemas import AutorSchema, FichaLiterariaSchema, Multimedia, ObraSchema
 
 VALORES_VACIOS = {"", "desconocido", "desconocida", "n/a", "na", "sin dato", "sin datos"}
 
@@ -268,84 +268,217 @@ def fusionar_fichas(fichas_con_origen: list[tuple[str, FichaLiterariaSchema]]) -
     )
 
 
-def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict]) -> FichaLiterariaSchema:
-    """
-    Adjunta archivos multimedia del grupo (fotos, audio, video) a la ficha ya
-    extraída/fusionada, sin duplicar los que ya venían del texto.
+def _media_from_item(item: dict) -> Multimedia:
+    nombre = item["nombre"]
+    tipo = item.get("tipo") or tipo_multimedia_por_extension(nombre)
+    enlace = item.get("enlace") or nombre
+    return Multimedia(
+        enlace=enlace,
+        tipo=tipo,
+        doc_id=item.get("doc_id"),
+    )
 
-    Estrategia de asignación (por orden de prioridad):
-    1. Comparar el nombre del archivo contra títulos de obras/revistas/antologías
-       usando el coeficiente de similitud de Dice (umbral 0.45). Si hay match,
-       el archivo va a esa entidad específica.
-    2. Si no hay match, el archivo va al autor (o al primer mito/revista si no hay autor).
 
-    Cada item puede incluir `enlace` (URL estable) y `doc_id` (DocumentoPDF V2).
-    """
-    def _media_from_item(item: dict) -> Multimedia:
-        nombre = item["nombre"]
-        tipo = item.get("tipo") or tipo_multimedia_por_extension(nombre)
-        enlace = item.get("enlace") or nombre
-        return Multimedia(
-            enlace=enlace,
-            tipo=tipo,
-            doc_id=item.get("doc_id"),
-        )
+def _append_media_unica(lista: list, media: Multimedia, nombre: str) -> bool:
+    """Añade media si el enlace/nombre no está ya en la lista. Devuelve True si se añadió."""
+    existentes = {m.enlace for m in lista}
+    if media.enlace in existentes or nombre in existentes:
+        return False
+    lista.append(media)
+    return True
 
+
+def _encontrar_o_crear_obra(ficha: FichaLiterariaSchema, titulo: str) -> Any:
+    """Localiza una obra por título normalizado o crea un stub mínimo bajo el autor."""
+    if ficha.autor is None:
+        return None
+    titulo_norm = _normalizar_para_match(titulo)
+    for obra in ficha.autor.obras:
+        if _normalizar_para_match(obra.titulo) == titulo_norm:
+            return obra
+    # Match parcial Dice por si el LLM usó un título cercano
+    mejor = None
+    mejor_score = 0.0
+    for obra in ficha.autor.obras:
+        score = _dice_sim(titulo_norm, _normalizar_para_match(obra.titulo))
+        if score > mejor_score:
+            mejor_score = score
+            mejor = obra
+    if mejor is not None and mejor_score >= _UMBRAL_MATCH_MULTIMEDIA:
+        return mejor
+    stub = ObraSchema(
+        titulo=titulo.replace("_", " ").strip() or titulo,
+        genero="desconocido",
+        fecha_publicacion="s/f",
+        multimedia=[],
+    )
+    ficha.autor.obras.append(stub)
+    return stub
+
+
+def _lista_por_destino_nombrado(
+    ficha: FichaLiterariaSchema,
+    destino: str,
+    titulo_destino: Optional[str],
+) -> Optional[list]:
+    """Resuelve lista de multimedia para destinos nombrados (mito/revista/antologia)."""
+    titulo_norm = _normalizar_para_match(titulo_destino) if titulo_destino else ""
+
+    if destino == "mito":
+        if not ficha.mitos_leyendas:
+            return None
+        if titulo_norm:
+            for mito in ficha.mitos_leyendas:
+                if _normalizar_para_match(mito.titulo) == titulo_norm:
+                    return mito.multimedia
+        return ficha.mitos_leyendas[0].multimedia
+
+    if destino == "revista":
+        if not ficha.revistas:
+            return None
+        if titulo_norm:
+            for revista in ficha.revistas:
+                if _normalizar_para_match(revista.titulo) == titulo_norm:
+                    return revista.multimedia
+        return ficha.revistas[0].multimedia
+
+    if destino == "antologia":
+        if not ficha.antologias:
+            return None
+        if titulo_norm:
+            for antologia in ficha.antologias:
+                if _normalizar_para_match(antologia.titulo) == titulo_norm:
+                    return antologia.multimedia
+        return ficha.antologias[0].multimedia
+
+    return None
+
+
+def _candidatos_match_multimedia(ficha: FichaLiterariaSchema) -> list[tuple[str, Any]]:
+    """Obras / revistas / antologías / mitos contra los que hacer Dice por nombre de archivo."""
+    candidatos: list[tuple[str, Any]] = []
     if ficha.autor is not None:
-        # Construir tabla de candidatos (obra / revista / antologia) con título normalizado
-        candidatos: list[tuple[str, Any]] = []
         for obra in ficha.autor.obras:
             candidatos.append((_normalizar_para_match(obra.titulo), obra))
-        for revista in ficha.revistas:
-            candidatos.append((_normalizar_para_match(revista.titulo), revista))
-        for antologia in ficha.antologias:
-            candidatos.append((_normalizar_para_match(antologia.titulo), antologia))
+    for revista in ficha.revistas:
+        candidatos.append((_normalizar_para_match(revista.titulo), revista))
+    for antologia in ficha.antologias:
+        candidatos.append((_normalizar_para_match(antologia.titulo), antologia))
+    for mito in ficha.mitos_leyendas:
+        candidatos.append((_normalizar_para_match(mito.titulo), mito))
+    return candidatos
 
-        existentes_autor = {m.enlace for m in ficha.autor.multimedia}
 
-        for item in archivos:
-            nombre = item["nombre"]
-            enlace = item.get("enlace") or nombre
-            if enlace in existentes_autor or nombre in existentes_autor:
-                continue
-            media = _media_from_item(item)
+def _mejor_entidad_por_nombre(
+    ficha: FichaLiterariaSchema,
+    nombre_archivo: str,
+) -> tuple[Optional[Any], float]:
+    """Devuelve (entidad, score) con el mejor match Dice, o (None, 0)."""
+    nombre_norm = _normalizar_para_match(nombre_archivo)
+    if not nombre_norm:
+        return None, 0.0
+    mejor_score = 0.0
+    mejor_entidad = None
+    for titulo_norm, entidad in _candidatos_match_multimedia(ficha):
+        score = _dice_sim(nombre_norm, titulo_norm)
+        if score > mejor_score:
+            mejor_score = score
+            mejor_entidad = entidad
+    if mejor_entidad is not None and mejor_score >= _UMBRAL_MATCH_MULTIMEDIA:
+        return mejor_entidad, mejor_score
+    return None, mejor_score
 
-            # Intentar match con una entidad específica
-            nombre_norm = _normalizar_para_match(nombre)
-            mejor_score = 0.0
-            mejor_entidad = None
-            for titulo_norm, entidad in candidatos:
-                score = _dice_sim(nombre_norm, titulo_norm)
-                if score > mejor_score:
-                    mejor_score = score
-                    mejor_entidad = entidad
 
-            if mejor_score >= _UMBRAL_MATCH_MULTIMEDIA and mejor_entidad is not None:
-                existentes_entidad = {m.enlace for m in mejor_entidad.multimedia}
-                if enlace not in existentes_entidad and nombre not in existentes_entidad:
-                    mejor_entidad.multimedia.append(media)
-            else:
-                ficha.autor.multimedia.append(media)
-                existentes_autor.add(enlace)
+def adjuntar_multimedia(ficha: FichaLiterariaSchema, archivos: list[dict]) -> FichaLiterariaSchema:
+    """
+    Adjunta archivos multimedia del grupo a la ficha ya extraída/fusionada.
 
-        return ficha
+    Cada item puede incluir:
+    - enlace / doc_id
+    - destino: autor | obra | mito | revista | antologia | raiz
+      (critica se ignora en v1 — sin schema)
+    - titulo_destino: título de obra o entidad nombrada
 
-    # Ficha sin autor: adjuntar al primer mito/leyenda o revista disponible.
-    destino_lista = None
-    if ficha.mitos_leyendas:
-        destino_lista = ficha.mitos_leyendas[0].multimedia
-    elif ficha.revistas:
-        destino_lista = ficha.revistas[0].multimedia
-    if destino_lista is None:
-        return ficha
-    existentes = {m.enlace for m in destino_lista}
-    nuevos = []
+    Prioridad:
+    1. destino explícito obra/mito/revista/antologia (si es resoluble)
+    2. destino autor/raiz: primero Dice por nombre de archivo vs entidades;
+       solo si no hay match se cuelga en autor/raíz
+    3. sin destino: Dice; si no hay match → raíz (autor o primer mito/revista)
+    """
+    DESTINOS_EXPLICITOS = {"autor", "obra", "mito", "revista", "antologia", "raiz"}
+
     for item in archivos:
         nombre = item["nombre"]
         enlace = item.get("enlace") or nombre
-        if enlace in existentes or nombre in existentes:
+        media = _media_from_item(item)
+        destino_raw = (item.get("destino") or "").strip().lower() or None
+        titulo_destino = item.get("titulo_destino")
+
+        # crítica / agrupación: sin schema en v1 — no fallar; caer a heurística
+        if destino_raw == "critica":
+            destino_raw = None
+
+        if destino_raw in DESTINOS_EXPLICITOS:
+            # Obra / mito / revista / antología con destino explícito
+            if destino_raw == "obra" and titulo_destino and ficha.autor is not None:
+                obra = _encontrar_o_crear_obra(ficha, str(titulo_destino))
+                if obra is not None:
+                    _append_media_unica(obra.multimedia, media, nombre)
+                    continue
+            if destino_raw in ("mito", "revista", "antologia"):
+                lista = _lista_por_destino_nombrado(ficha, destino_raw, titulo_destino)
+                if lista is not None:
+                    _append_media_unica(lista, media, nombre)
+                    continue
+
+            # autor/raiz (o obra sin titulo_destino): intentar match por nombre antes
+            # de colgar en la raíz. Si no, la UI manda destino=autor al PDF suelto
+            # y el libro nunca se asocia a la obra homónima.
+            if destino_raw in ("autor", "raiz") or (
+                destino_raw == "obra" and not titulo_destino
+            ):
+                entidad, _score = _mejor_entidad_por_nombre(ficha, nombre)
+                if entidad is not None:
+                    _append_media_unica(entidad.multimedia, media, nombre)
+                    continue
+                if destino_raw in ("autor", "raiz") and ficha.autor is not None:
+                    _append_media_unica(ficha.autor.multimedia, media, nombre)
+                    continue
+                if destino_raw == "raiz" or destino_raw in ("autor", "obra"):
+                    if ficha.mitos_leyendas:
+                        _append_media_unica(ficha.mitos_leyendas[0].multimedia, media, nombre)
+                        continue
+                    if ficha.revistas:
+                        _append_media_unica(ficha.revistas[0].multimedia, media, nombre)
+                        continue
+                    if ficha.antologias:
+                        _append_media_unica(ficha.antologias[0].multimedia, media, nombre)
+                        continue
+                # obra sin título y sin match: caer al fallback general
+                if destino_raw == "obra":
+                    pass
+                else:
+                    continue
+
+        # Fallback: Dice + raíz
+        if ficha.autor is not None:
+            if any(m.enlace == enlace or m.enlace == nombre for m in ficha.autor.multimedia):
+                continue
+            entidad, _score = _mejor_entidad_por_nombre(ficha, nombre)
+            if entidad is not None:
+                _append_media_unica(entidad.multimedia, media, nombre)
+            else:
+                _append_media_unica(ficha.autor.multimedia, media, nombre)
             continue
-        nuevos.append(_media_from_item(item))
-    if nuevos:
-        destino_lista.extend(nuevos)
+
+        destino_lista = None
+        if ficha.mitos_leyendas:
+            destino_lista = ficha.mitos_leyendas[0].multimedia
+        elif ficha.revistas:
+            destino_lista = ficha.revistas[0].multimedia
+        elif ficha.antologias:
+            destino_lista = ficha.antologias[0].multimedia
+        if destino_lista is not None:
+            _append_media_unica(destino_lista, media, nombre)
+
     return ficha

@@ -191,6 +191,10 @@ FIELD_MAP: dict[str, str] = {
     "resumen":                                              "obra.descripcion",
     "sinopsis":                                             "obra.descripcion",
 
+    "texto completo de la obra":                            "obra.texto_completo",
+    "texto de la obra":                                     "obra.texto_completo",
+    "contenido completo de la obra":                        "obra.texto_completo",
+
     "idioma original":                                      "obra.idioma_original",
 
     "obra en archivo pdf, portada en jpg y en mp3 todas para descarga y lectura": "obra.multimedia",
@@ -272,6 +276,11 @@ FIELD_MAP: dict[str, str] = {
     "descripcion (temas y generos predominantes, autores relevantes)": "revista.descripcion",
     "descripcion de la revista":                            "revista.descripcion",
 
+    "texto completo de la revista":                         "revista.texto_completo",
+    "texto de la revista":                                  "revista.texto_completo",
+    "contenido completo de la revista":                     "revista.texto_completo",
+    "contenido de la revista":                              "revista.texto_completo",
+
     "idioma original de la revista":                        "revista.idioma_original",
 
     "obra en archivo pdf y portada en jpg, todas para descarga y lectura": "revista.multimedia",
@@ -317,7 +326,10 @@ FIELD_MAP: dict[str, str] = {
     "idioma original de la leyenda":                        "mito_leyenda.idioma_original",
 
     "texto completo":                                       "mito_leyenda.texto_completo",
+    "texto completo del mito":                              "mito_leyenda.texto_completo",
+    "texto completo del mito o leyenda":                    "mito_leyenda.texto_completo",
     "texto del mito":                                       "mito_leyenda.texto_completo",
+    "contenido completo del mito":                          "mito_leyenda.texto_completo",
 
     "tema principal":                                       "mito_leyenda.tema_principal",
     "temas principales del mito":                           "mito_leyenda.tema_principal",
@@ -390,6 +402,7 @@ OBRA:
   "Lugar de publicación (ciudad, imprenta, editorial)"
                                                    → obra.lugar_publicacion.ciudad / .editorial
   "Descripción o resumen"                          → obra.descripcion
+  "Texto completo de la obra"                      → obra.texto_completo  ← contenido íntegro
   "Idioma original"                                → obra.idioma_original
 
 CRÍTICA:
@@ -424,6 +437,7 @@ REVISTA:
   "Secciones de la revista"                        → revista.secciones
   "Descripción (temas y géneros predominantes, autores relevantes)"
                                                    → revista.descripcion
+  "Texto completo de la revista"                   → revista.texto_completo  ← contenido íntegro
   "Idioma original"                                → revista.idioma_original
 
 ANTOLOGÍA:

@@ -144,6 +144,7 @@ def texto_obra(obra: ObraSchema) -> str:
         obra.genero or "",
         obra.descripcion or "",
         f"Editorial: {obra.editorial}" if obra.editorial else "",
+        (obra.texto_completo or "")[:800],
     ]
     return " ".join(p for p in partes if p).strip()
 
@@ -189,7 +190,13 @@ def texto_mito(mito: MitoLeyendaSchema) -> str:
 
 
 def texto_revista(revista: RevistaSchema) -> str:
-    partes = [revista.titulo, revista.descripcion or "", revista.secciones or ""]
+    partes = [
+        revista.titulo,
+        revista.descripcion or "",
+        revista.secciones or "",
+        revista.text or "",
+        (revista.texto_completo or "")[:800],
+    ]
     return " ".join(p for p in partes if p).strip()
 
 

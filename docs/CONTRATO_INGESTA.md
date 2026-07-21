@@ -42,6 +42,7 @@ Los nombres y títulos son propiedades buscables (full-text), **no** claves de u
 (DocumentoPDF)-[:REFERENCIA_A]->(Entidad)
 (DocumentoPDF)-[:TIENE_CHUNK]->(Chunk)
 (Autor|MitoLeyenda|Revista)-[:TIENE_CHUNK]->(Chunk)   # chunks de ficha
+(Obra|Revista|MitoLeyenda|Antologia)-[:TIENE_CHUNK]->(Chunk)  # libros por destino
 ```
 
 Relaciones legacy (`COLABORO_EN`, etc.) no se crean; el diagnóstico las reporta.
@@ -59,3 +60,12 @@ Relaciones legacy (`COLABORO_EN`, etc.) no se crean; el diagnóstico las reporta
 python scripts/diagnosticar_grafo_ingesta.py --dry-run
 python scripts/validar_consistencia_mongo_neo4j.py --doc-id PDF_...
 ```
+
+## Agrupación jerárquica de multimedia (PRO-33)
+
+Al generar una ficha desde un grupo, cada item de `multimedia` puede llevar `destino`
+(`autor` \| `obra` \| `mito` \| `revista` \| `antologia` \| `raiz`) y `titulo_destino`
+(obra u entidad nombrada). Sin destino se mantiene el fallback Dice → raíz.
+
+Convención de carpetas, matriz de viabilidad (críticas/agrupaciones fuera de v1) y
+follow-ups: [`PRO33_AGRUPACION_JERARQUICA.md`](./PRO33_AGRUPACION_JERARQUICA.md).

@@ -299,6 +299,7 @@ class FichaUploader:
             o.lugar_publicacion_pais = $lugar_publicacion_pais,
             o.editorial = $editorial,
             o.descripcion = $descripcion,
+            o.texto_completo = $texto_completo,
             o.idioma_original = $idioma_original,
             o.embedding = $embedding
         ON MATCH SET
@@ -312,6 +313,7 @@ class FichaUploader:
             o.lugar_publicacion_pais = $lugar_publicacion_pais,
             o.editorial = $editorial,
             o.descripcion = $descripcion,
+            o.texto_completo = $texto_completo,
             o.idioma_original = $idioma_original,
             o.embedding = $embedding
         MERGE (a)-[:ESCRIBIO]->(o)
@@ -332,6 +334,7 @@ class FichaUploader:
             lugar_publicacion_pais=obra.lugar_publicacion.pais if obra.lugar_publicacion else None,
             editorial=obra.editorial,
             descripcion=obra.descripcion,
+            texto_completo=obra.texto_completo,
             idioma_original=obra.idioma_original,
             embedding=embedding
         )
@@ -503,6 +506,8 @@ class FichaUploader:
             r.editorial = $editorial,
             r.secciones = $secciones,
             r.descripcion = $descripcion,
+            r.texto_completo = $texto_completo,
+            r.text = $text,
             r.idioma_original = $idioma_original
         ON MATCH SET
             r.fichaId = $fichaId,
@@ -516,6 +521,8 @@ class FichaUploader:
             r.editorial = $editorial,
             r.secciones = $secciones,
             r.descripcion = $descripcion,
+            r.texto_completo = $texto_completo,
+            r.text = $text,
             r.idioma_original = $idioma_original
         RETURN r.fichaId AS revistaId
         """
@@ -534,6 +541,8 @@ class FichaUploader:
             editorial=revista.editorial,
             secciones=revista.secciones,
             descripcion=revista.descripcion,
+            texto_completo=revista.texto_completo,
+            text=revista.text,
             idioma_original=revista.idioma_original
         )
 

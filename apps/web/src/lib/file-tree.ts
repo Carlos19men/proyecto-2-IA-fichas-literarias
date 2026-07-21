@@ -91,8 +91,22 @@ export function archivosDesdeInput(fileList: FileList): ArchivoConRuta[] {
   }));
 }
 
+/** Segmentos no vacíos de una ruta relativa (`Autor/Libro/a.jpg` → `["Autor","Libro","a.jpg"]`). */
+export function segmentosDeRuta(rutaRelativa: string): string[] {
+  return rutaRelativa.split(/[/\\]/).filter(Boolean);
+}
+
 /** Nombre de la carpeta contenedora de un archivo, o null si el archivo vino suelto. */
 export function carpetaDe(rutaRelativa: string): string | null {
-  const partes = rutaRelativa.split("/");
+  const partes = segmentosDeRuta(rutaRelativa);
   return partes.length > 1 ? partes[0] : null;
+}
+
+/**
+ * Segundo segmento de carpeta (hijo bajo la raíz del grupo).
+ * `Autor/Los_piratas/portada.jpg` → `"Los_piratas"`; `Autor/bio.docx` → null.
+ */
+export function hijoDeRuta(rutaRelativa: string): string | null {
+  const partes = segmentosDeRuta(rutaRelativa);
+  return partes.length >= 3 ? partes[1] : null;
 }

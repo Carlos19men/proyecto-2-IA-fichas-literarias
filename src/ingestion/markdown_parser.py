@@ -51,6 +51,10 @@ def _parse_obras(seccion: str) -> List[ObraSchema]:
         genero = _parse_campo_bullet(bloque, "Género") or "Poesía"
         fecha = _parse_campo_bullet(bloque, "Fecha de publicación") or ""
         descripcion = _parse_campo_bullet(bloque, "Descripción")
+        texto_completo = (
+            _parse_campo_bullet(bloque, "Texto completo")
+            or _parse_campo_bullet(bloque, "Texto completo de la obra")
+        )
         lugar_txt = _parse_campo_bullet(bloque, "Lugar de publicación")
         obras.append(
             ObraSchema(
@@ -59,6 +63,7 @@ def _parse_obras(seccion: str) -> List[ObraSchema]:
                 fecha_publicacion=fecha,
                 lugar_publicacion=_parse_lugar(lugar_txt) if lugar_txt else None,
                 descripcion=descripcion,
+                texto_completo=texto_completo,
                 idioma_original="español",
             )
         )

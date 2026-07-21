@@ -66,6 +66,13 @@ class ObraSchema(BaseModel):
     lugar_publicacion: Optional[Lugar] = Field(None, description="Lugar de publicación desglosado")
     editorial: Optional[str] = Field(None, description="Editorial o imprenta")
     descripcion: Optional[str] = Field(None, description="Descripción, sinopsis o resumen")
+    texto_completo: Optional[str] = Field(
+        None,
+        description=(
+            "Texto corto opcional (sinopsis ampliada). Los libros enteros se "
+            "indexan como Chunks ligados a la Obra, no en este campo."
+        ),
+    )
     idioma_original: str = Field(default="español", description="Idioma original de la obra")
     multimedia: List[Multimedia] = Field(default=[], description="Multimedia asociada: PDF, portada JPG, MP3, etc.")
     embedding: Optional[List[float]] = Field(None, description="Vector de 768 dimensiones para búsqueda semántica")
@@ -158,8 +165,15 @@ class RevistaSchema(BaseModel):
     creadores: List[Persona] = Field(default=[], description="Director, comité editorial, etc.")
     secciones: Optional[str] = Field(None, description="Secciones o categorías de contenido")
     descripcion: Optional[str] = Field(None, description="Temas, géneros predominantes, autores relevantes")
+    texto_completo: Optional[str] = Field(
+        None,
+        description=(
+            "Texto corto opcional. El contenido completo de la revista se "
+            "indexa como Chunks ligados a la Revista, no en este campo."
+        ),
+    )
     idioma_original: str = Field(default="español", description="Idioma original de la revista")
-    text: Optional[str] = Field(None, description="Resumen descriptivo para búsqueda semántica")
+    text: Optional[str] = Field(None, description="Resumen descriptivo corto para búsqueda semántica")
     multimedia: List[Multimedia] = Field(default=[], description="PDF, portada JPG, etc. para descarga")
     embedding: Optional[List[float]] = Field(None, description="Vector semántico de la revista")
 
@@ -186,7 +200,13 @@ class MitoLeyendaSchema(BaseModel):
     comunidad_creadora: str = Field(description="Comunidad o pueblo que origina la narrativa")
     lugar_difusion: Optional[Lugar] = Field(None, description="Lugar de difusión principal")
     idioma_original: str = Field(description="Idioma original del mito")
-    texto_completo: Optional[str] = Field(None, description="Texto completo del mito o leyenda")
+    texto_completo: Optional[str] = Field(
+        None,
+        description=(
+            "Relato textual del mito/leyenda (plantilla de ficha). "
+            "PDFs/DOCX largos asociados se indexan además como Chunks."
+        ),
+    )
     tema_principal: str = Field(description="Tema principal: cosmogonía, héroes, animales, etc.")
     descripcion: Optional[str] = Field(None, description="Descripción y análisis del mito")
     # Referencias bibliográficas de la fuente del mito (obra original y crítica),

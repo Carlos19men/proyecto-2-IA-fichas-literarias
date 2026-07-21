@@ -73,7 +73,7 @@ def _extraer_campo(texto: str, etiquetas: list[str], hasta: str | None = None) -
     etiquetas_pat = "|".join(re.escape(e) for e in etiquetas)
     fin = hasta or (
         r"(?:\n\s*\n|\n(?:Título|Fecha|Números|N[uú]meros|Lugar|Creadores|Secciones|"
-        r"Idioma|Multimedia|Obra|Cr[ií]tica|Tipo)\b)"
+        r"Texto completo|Contenido completo|Idioma|Multimedia|Obra|Cr[ií]tica|Tipo)\b)"
     )
     patron = rf"(?:{etiquetas_pat})\s*:?\s*(.+?)(?={fin})"
     m = re.search(patron, texto, flags=re.IGNORECASE | re.DOTALL)
@@ -155,6 +155,15 @@ def parsear_ficha_revista_desde_texto(texto: str) -> Optional[dict]:
         "creadores": _parsear_creadores(creadores_linea),
         "secciones": secciones,
         "descripcion": secciones,
+        "texto_completo": _extraer_campo(
+            texto,
+            [
+                "Texto completo de la revista",
+                "Contenido completo de la revista",
+                "Texto de la revista",
+                "Contenido de la revista",
+            ],
+        ),
         "idioma_original": (_extraer_campo(texto, ["Idioma original"]) or "español").rstrip("."),
         "multimedia": [],
     }

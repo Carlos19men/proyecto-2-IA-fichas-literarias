@@ -23,6 +23,7 @@ Relaciones creadas:
   (Autor)-[:RELACIONADO_CON]->(MitoLeyenda)
   (Autor)-[:TIENE_FAMILIAR]->(Persona)
   (Autor)-[:TIENE_CHUNK]->(Chunk)
+  (Obra|Revista|MitoLeyenda|Antologia)-[:TIENE_CHUNK]->(Chunk)  # libros por destino
 
 Escritor canónico PRO-32 (ver docs/CONTRATO_INGESTA.md).
 MERGE siempre por fichaId / chunk_id / doc_id — nunca por nombre/titulo global.
@@ -183,6 +184,19 @@ def _upsert_familiar(session: Session, autor_id: str, fam: Persona) -> None:
     )
 
 
+# Libros enteros van en Chunks; texto_completo en Obra/Revista solo admite textos cortos.
+_MAX_TEXTO_COMPLETO_ENTIDAD = 25_000
+
+
+def _texto_completo_corto(valor: Optional[str]) -> Optional[str]:
+    """Evita persistir novelas en la propiedad; esos van como chunks."""
+    if not valor:
+        return None
+    if len(valor) > _MAX_TEXTO_COMPLETO_ENTIDAD:
+        return None
+    return valor
+
+
 def _upsert_obra(session: Session, obra: ObraSchema, autor_id: str) -> str:
     """Inserta o actualiza una Obra y la relaciona con su Autor."""
     obra_id = generar_id("OBRA", obra.titulo)
@@ -194,6 +208,7 @@ def _upsert_obra(session: Session, obra: ObraSchema, autor_id: str) -> str:
         "fecha_publicacion": obra.fecha_publicacion,
         "editorial":        obra.editorial,
         "descripcion":      obra.descripcion,
+        "texto_completo":   _texto_completo_corto(obra.texto_completo),
         "idioma_original":  obra.idioma_original,
         **_embedding_props(obra),
         **_lugar_a_props(obra.lugar_publicacion, "lugar_publicacion"),
@@ -416,6 +431,8 @@ def _upsert_revista(session: Session, revista: RevistaSchema, autor_id: Optional
         "editorial":           revista.editorial,
         "secciones":           revista.secciones,
         "descripcion":         revista.descripcion,
+        "texto_completo":      _texto_completo_corto(revista.texto_completo),
+        "text":                revista.text,
         "idioma_original":     revista.idioma_original,
         **_embedding_props(revista),
         **_lugar_a_props(revista.lugar_publicacion, "lugar_publicacion"),
@@ -581,9 +598,8 @@ def _upsert_mito_leyenda(session: Session, mito: MitoLeyendaSchema, autor_id: Op
     return mito_id
 
 
-def _upsert_chunk(session: Session, chunk: ChunkSchema, autor_id: str) -> str:
-    """Inserta o actualiza un nodo Chunk y lo vincula al autor."""
-    props = _limpiar({
+def _chunk_props(chunk: ChunkSchema) -> dict:
+    return _limpiar({
         "chunk_id": chunk.chunk_id,
         "source_file": chunk.source_file,
         "order": chunk.order,
@@ -595,6 +611,10 @@ def _upsert_chunk(session: Session, chunk: ChunkSchema, autor_id: str) -> str:
         "page_end": getattr(chunk, "page_end", None),
     })
 
+
+def _upsert_chunk(session: Session, chunk: ChunkSchema, autor_id: str) -> str:
+    """Inserta o actualiza un nodo Chunk y lo vincula al autor."""
+    props = _chunk_props(chunk)
     session.run(
         """
         MATCH (a:Autor {fichaId: $autorId})
@@ -617,19 +637,8 @@ def _upsert_chunk_sin_autor(
     entidad_id: str,
     label: str = "MitoLeyenda",
 ) -> str:
-    """Inserta un nodo Chunk y lo vincula a una entidad que no es Autor (MitoLeyenda, Revista)."""
-    props = _limpiar({
-        "chunk_id": chunk.chunk_id,
-        "source_file": chunk.source_file,
-        "order": chunk.order,
-        "texto": chunk.texto,
-        "metadata": json.dumps(chunk.metadata, ensure_ascii=False) if chunk.metadata is not None else None,
-        "embedding": chunk.embedding,
-        "doc_id": getattr(chunk, "doc_id", None),
-        "page_start": getattr(chunk, "page_start", None),
-        "page_end": getattr(chunk, "page_end", None),
-    })
-
+    """Inserta un nodo Chunk y lo vincula a una entidad (Obra, Revista, MitoLeyenda, …)."""
+    props = _chunk_props(chunk)
     session.run(
         f"""
         MATCH (e:{label} {{fichaId: $entidadId}})
@@ -644,6 +653,34 @@ def _upsert_chunk_sin_autor(
         props=props,
     )
     return chunk.chunk_id
+
+
+def _persistir_chunks_ficha(
+    session: Session,
+    ficha: FichaLiterariaSchema,
+    autor_id: Optional[str],
+    *,
+    parent_sin_autor_id: Optional[str] = None,
+    parent_sin_autor_label: Optional[str] = None,
+) -> None:
+    """
+    Persiste chunks colgándolos del destino literario (Obra/Revista/Mito) cuando
+    hay metadata o multimedia asociada; si no, fallback a Autor o entidad raíz.
+    """
+    from src.ingestion.chunk_destino import resolver_padre_chunk
+
+    for chunk in ficha.chunks:
+        padre = resolver_padre_chunk(ficha, chunk, generar_id_fn=generar_id)
+        if padre is not None:
+            label, entidad_id = padre
+            _upsert_chunk_sin_autor(session, chunk, entidad_id, label)
+            continue
+        if autor_id:
+            _upsert_chunk(session, chunk, autor_id)
+        elif parent_sin_autor_id and parent_sin_autor_label:
+            _upsert_chunk_sin_autor(
+                session, chunk, parent_sin_autor_id, parent_sin_autor_label
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -688,15 +725,11 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
                 session, media, "Autor", {"fichaId": autor_id}, entity_ficha_id=autor_id
             )
 
-        # 6. Chunks
-        for chunk in ficha.chunks:
-            _upsert_chunk(session, chunk, autor_id)
-
-        # 7. Agrupaciones
+        # 6. Agrupaciones
         for ag in ficha.agrupaciones:
             _upsert_agrupacion(session, ag, autor_id)
 
-        # 8. Revistas
+        # 7. Revistas
         for revista in ficha.revistas:
             revista_id = _upsert_revista(session, revista, autor_id, obras_ids)
             for media in revista.multimedia:
@@ -708,7 +741,7 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
                     entity_ficha_id=revista_id,
                 )
 
-        # 9. Antologías
+        # 8. Antologías
         for antologia in ficha.antologias:
             antologia_id = _upsert_antologia(session, antologia, autor_id, obras_ids)
             for media in antologia.multimedia:
@@ -723,7 +756,7 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
         obras_ids = []
         print("   📌 Ficha sin autor: insertando entidad principal sin nodo Autor.")
 
-    # 10. Entidades sin autor (revistas, agrupaciones, antologías)
+    # 9. Entidades sin autor (revistas, agrupaciones, antologías)
     primer_revista_id: Optional[str] = None
     primer_agrupacion_id: Optional[str] = None
     primer_antologia_id: Optional[str] = None
@@ -757,7 +790,7 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
                     entity_ficha_id=antologia_id,
                 )
 
-    # 11. Mitos y Leyendas (pueden existir con o sin autor)
+    # 10. Mitos y Leyendas (pueden existir con o sin autor)
     primer_mito_id: Optional[str] = None
     for mito in ficha.mitos_leyendas:
         mito_id = _upsert_mito_leyenda(session, mito, autor_id)
@@ -772,18 +805,30 @@ def insertar_ficha(ficha: FichaLiterariaSchema, session: Session) -> str:
                 entity_ficha_id=mito_id,
             )
 
-    # 12. Chunks de fichas sin autor: se cuelgan de la entidad principal disponible.
-    if autor is None and ficha.chunks:
-        parent_id = primer_mito_id or primer_revista_id or primer_antologia_id or primer_agrupacion_id
-        parent_label = (
-            "MitoLeyenda" if primer_mito_id else
-            "Revista" if primer_revista_id else
-            "Antologia" if primer_antologia_id else
-            "Agrupacion" if primer_agrupacion_id else None
+    # 11. Chunks al final: las entidades destino ya existen (Obra/Revista/Mito/Autor).
+    if ficha.chunks:
+        parent_id = None
+        parent_label = None
+        if autor_id is None:
+            parent_id = (
+                primer_mito_id
+                or primer_revista_id
+                or primer_antologia_id
+                or primer_agrupacion_id
+            )
+            parent_label = (
+                "MitoLeyenda" if primer_mito_id else
+                "Revista" if primer_revista_id else
+                "Antologia" if primer_antologia_id else
+                "Agrupacion" if primer_agrupacion_id else None
+            )
+        _persistir_chunks_ficha(
+            session,
+            ficha,
+            autor_id,
+            parent_sin_autor_id=parent_id,
+            parent_sin_autor_label=parent_label,
         )
-        if parent_id and parent_label:
-            for chunk in ficha.chunks:
-                _upsert_chunk_sin_autor(session, chunk, parent_id, parent_label)
 
     if autor is not None:
         print(f"   ✅ Ficha guardada: {autor.nombres} {autor.apellidos} | Obras: {len(autor.obras)} | Críticas: {len(autor.criticas)} | Chunks: {len(ficha.chunks)}")
