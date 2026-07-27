@@ -52,7 +52,6 @@ import {
 
 const MODELOS = [
   { id: "llama3", label: "Llama 3 (8B)" },
-  { id: "llama3:70b", label: "Llama 3 (70B)" },
   { id: "qwen2.5:7b", label: "Qwen 2.5 (7B)" },
   { id: "qwen2.5:3b", label: "Qwen 2.5 (3B)" },
 ];
@@ -340,10 +339,10 @@ export function FichaDropzone() {
         prev.map((a) =>
           textoNuevos.some((n) => n.id === a.id)
             ? {
-                ...a,
-                status: "error" as const,
-                error: "No se pudo conectar con el backend. Verifica que el servidor esté encendido.",
-              }
+              ...a,
+              status: "error" as const,
+              error: "No se pudo conectar con el backend. Verifica que el servidor esté encendido.",
+            }
             : a
         )
       );
@@ -387,19 +386,19 @@ export function FichaDropzone() {
               a.id !== arch.id
                 ? a
                 : {
-                    ...a,
-                    status: done ? "listo" : failed ? "error" : "indexando",
-                    progressPct: job.progress_pct,
-                    totalPaginas: job.total_paginas,
-                    pagesOcr: job.pages_ocr,
-                    nChunks: job.n_chunks,
-                    error: failed ? job.error || "Ingesta PDF fallida" : undefined,
-                    sugerencia: done
-                      ? `Indexado: ${job.total_paginas ?? "?"} págs, ${job.pages_ocr} OCR, ${job.n_chunks} chunks`
-                      : failed
-                        ? job.error || "Fallo recuperable — puedes reintentar"
-                        : `Ingesta PDF: ${job.status} · pág ${job.pages_done}/${job.total_paginas ?? "?"} · ${job.progress_pct}%`,
-                  }
+                  ...a,
+                  status: done ? "listo" : failed ? "error" : "indexando",
+                  progressPct: job.progress_pct,
+                  totalPaginas: job.total_paginas,
+                  pagesOcr: job.pages_ocr,
+                  nChunks: job.n_chunks,
+                  error: failed ? job.error || "Ingesta PDF fallida" : undefined,
+                  sugerencia: done
+                    ? `Indexado: ${job.total_paginas ?? "?"} págs, ${job.pages_ocr} OCR, ${job.n_chunks} chunks`
+                    : failed
+                      ? job.error || "Fallo recuperable — puedes reintentar"
+                      : `Ingesta PDF: ${job.status} · pág ${job.pages_done}/${job.total_paginas ?? "?"} · ${job.progress_pct}%`,
+                }
             )
           );
           if (!done && !failed) stillPending = true;
@@ -435,14 +434,14 @@ export function FichaDropzone() {
         prev.map((a) =>
           a.id === archivoId
             ? {
-                ...a,
-                status: "indexando",
-                jobId: data.job_id,
-                docId: data.doc_id,
-                error: undefined,
-                progressPct: 0,
-                sugerencia: "Reencolado — esperando al worker…",
-              }
+              ...a,
+              status: "indexando",
+              jobId: data.job_id,
+              docId: data.doc_id,
+              error: undefined,
+              progressPct: 0,
+              sugerencia: "Reencolado — esperando al worker…",
+            }
             : a
         )
       );
@@ -612,10 +611,10 @@ export function FichaDropzone() {
       return sinOrigen.map((g) =>
         g.id === destino
           ? {
-              ...g,
-              archivoIds: esMultimedia ? g.archivoIds : [...g.archivoIds, archivoId],
-              multimediaIds: esMultimedia ? [...g.multimediaIds, archivoId] : g.multimediaIds,
-            }
+            ...g,
+            archivoIds: esMultimedia ? g.archivoIds : [...g.archivoIds, archivoId],
+            multimediaIds: esMultimedia ? [...g.multimediaIds, archivoId] : g.multimediaIds,
+          }
           : g
       );
     });
@@ -1268,8 +1267,7 @@ export function FichaDropzone() {
               Generando fichas...
             </>
           ) : (
-            `Generar ${grupos.filter((g) => g.archivoIds.length > 0).length} ficha${
-              grupos.filter((g) => g.archivoIds.length > 0).length !== 1 ? "s" : ""
+            `Generar ${grupos.filter((g) => g.archivoIds.length > 0).length} ficha${grupos.filter((g) => g.archivoIds.length > 0).length !== 1 ? "s" : ""
             }`
           )}
         </Button>
@@ -1304,9 +1302,8 @@ export function FichaDropzone() {
         onDragLeave={() => setDragOver(false)}
         onDrop={handleDrop}
         onClick={() => inputRef.current?.click()}
-        className={`rounded-lg border-2 border-dashed p-10 text-center transition-all cursor-pointer ${
-          dragOver ? "border-primary bg-primary/5 scale-[1.01]" : "border-border hover:border-primary/50"
-        }`}
+        className={`rounded-lg border-2 border-dashed p-10 text-center transition-all cursor-pointer ${dragOver ? "border-primary bg-primary/5 scale-[1.01]" : "border-border hover:border-primary/50"
+          }`}
       >
         {/* stopPropagation: el click() programático sobre el input burbujea al div
             contenedor (que también abre el selector), causando doble diálogo. */}
