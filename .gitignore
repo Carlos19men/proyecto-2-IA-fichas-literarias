@@ -37,3 +37,8 @@ apps/admin/.next/
 Diccionario/
 data/
 node_modules
+
+
+# Archivos de estado y caché de pnpm
+.pnpm-workspace-state*
+.pnpm-store/
