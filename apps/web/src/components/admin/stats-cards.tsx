@@ -1,5 +1,5 @@
 "use client";
-
+import { useState, useEffect } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   FileText,
@@ -11,10 +11,27 @@ import {
 } from "lucide-react";
 
 export function StatsCards() {
+  const [totalFichas, setTotalFichas] = useState<string>("Cargando...");
+  useEffect(() => {
+    const fetchStats = async () => {
+      try {
+        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/stats`);
+        const data = await res.json();
+        if (data.status === "ok") {
+          setTotalFichas(data.total_fichas.toString());
+        } else {
+          setTotalFichas("Error");
+        }
+      } catch (err) {
+        setTotalFichas("0");
+      }
+    };
+    fetchStats();
+  }, []);
   const stats = [
     {
       title: "Total Fichas",
-      value: "47",
+      value: totalFichas,
       description: "+5 esta semana",
       icon: FileText,
       color: "text-blue-600 dark:text-blue-400",
@@ -61,7 +78,6 @@ export function StatsCards() {
       bgColor: "bg-emerald-50 dark:bg-emerald-950/30",
     },
   ];
-
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
       {stats.map((stat, index) => {

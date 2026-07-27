@@ -150,6 +150,20 @@ def health_deep():
         "embedding_version": Config.EMBEDDING_VERSION,
     }
 
+@app.get("/api/stats")
+def get_stats():
+    """
+    Devuelve la cantidad total de fichas generadas y almacenadas en la base de datos.
+    """
+    try:
+        with db.driver.session() as session:
+            # Contamos los fichaId únicos para saber cuántas fichas JSON se han procesado
+            result = session.run("MATCH (n) WHERE n.fichaId IS NOT NULL RETURN count(DISTINCT n.fichaId) as total")
+            total_fichas = result.single()["total"]
+        return {"status": "ok", "total_fichas": total_fichas}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
 
 @app.get("/api/debug")
 def debug_search(q: str = "Ramon Isidro"):
