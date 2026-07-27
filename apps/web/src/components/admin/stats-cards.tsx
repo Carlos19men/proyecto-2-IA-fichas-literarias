@@ -10,22 +10,38 @@ import {
   TrendingUp,
 } from "lucide-react";
 
+export function normalizeFichaCount(value: unknown): string {
+  if (value === null || value === undefined) return "0";
+
+  const numericValue = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numericValue)) return "0";
+
+  return String(Math.max(0, Math.trunc(numericValue)));
+}
+
 export function StatsCards() {
   const [totalFichas, setTotalFichas] = useState<string>("Cargando...");
+
   useEffect(() => {
     const fetchStats = async () => {
       try {
         const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/stats`);
-        const data = await res.json();
-        if (data.status === "ok") {
-          setTotalFichas(data.total_fichas.toString());
-        } else {
-          setTotalFichas("Error");
+
+        if (!res.ok) {
+          setTotalFichas("0");
+          return;
         }
-      } catch (err) {
+
+        const data = await res.json().catch(() => null);
+        const payload = data && typeof data === "object" ? data : null;
+        const totalValue = payload && "total_fichas" in payload ? payload.total_fichas : undefined;
+
+        setTotalFichas(normalizeFichaCount(totalValue));
+      } catch {
         setTotalFichas("0");
       }
     };
+
     fetchStats();
   }, []);
   const stats = [
