@@ -26,7 +26,7 @@ const FEATURES = [
       </svg>
     ),
     title: "Audio y fotografías",
-    desc: "Escuchá la voz de los autores y explorá galerías fotográficas históricas integradas.",
+    desc: "Escucha la voz de los autores y explora galerías fotográficas históricas integradas.",
   },
   {
     icon: (
@@ -72,7 +72,7 @@ function DemoPreview() {
   const [errorText, setErrorText] = useState("");
   const hasFetched = useRef(false);
 
-  const DEMO_QUERY = "¿Quién fue Teresa de la Parra?";
+  const DEMO_QUERY = "¿Quién fue Jean Aristeguieta?";
   const userText = useTypewriter(DEMO_QUERY, 45, step === "user");
 
   useEffect(() => {
@@ -323,7 +323,7 @@ export default function Home() {
               animationFillMode: "forwards",
             }}
           >
-            Consultá sobre autores, obras y corrientes literarias. El agente responde con fichas
+            Consulta sobre autores, obras y corrientes literarias. El agente responde con fichas
             enriquecidas: texto, imágenes, audio y documentos.
           </p>
 
@@ -355,7 +355,7 @@ export default function Home() {
                 type="text"
                 className="input-field"
                 style={{ paddingLeft: "2.75rem", paddingRight: "7rem" }}
-                placeholder="Preguntame sobre un autor u obra..."
+                placeholder="Pregúntame sobre un autor u obra..."
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleKeyDown}
@@ -440,7 +440,7 @@ export default function Home() {
                 marginBottom: "0.75rem",
               }}
             >
-              Todo lo que necesitás, en una sola respuesta
+              Todo lo que necesitas, en una sola respuesta
             </h2>
             <p
               className="text-center"

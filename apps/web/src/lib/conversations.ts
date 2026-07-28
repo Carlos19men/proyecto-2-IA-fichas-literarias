@@ -53,6 +53,7 @@ export interface ChatMessage {
   fuentes?: ChatFuente[];
   imagenes_relacionadas?: ChatImagenRelacionada[];
   isError?: boolean;
+  isLoadingRelated?: boolean;
 }
 
 export interface Conversation {
@@ -196,6 +197,29 @@ export function useConversations() {
   }, []);
 
   /**
+   * Actualiza campos de un mensaje existente (p.ej. añadir relatedQuestions).
+   */
+  const updateMessage = useCallback(
+    (convId: string, msgId: string, patch: Partial<ChatMessage>) => {
+      setConversations((prev) => {
+        const updated = prev.map((conv) =>
+          conv.id === convId
+            ? {
+                ...conv,
+                messages: conv.messages.map((m) =>
+                  m.id === msgId ? { ...m, ...patch } : m
+                ),
+              }
+            : conv
+        );
+        saveToStorage(updated);
+        return updated;
+      });
+    },
+    []
+  );
+
+  /**
    * Elimina una conversación del historial.
    */
   const deleteConversation = useCallback(
@@ -218,6 +242,7 @@ export function useConversations() {
     activeMessages,
     createConversation,
     addMessage,
+    updateMessage,
     selectConversation,
     newConversation,
     deleteConversation,

@@ -12,11 +12,9 @@ function ChatInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlQuery = searchParams.get("q") || undefined;
-  // Solo auto-enviar el ?q= una vez (entrada desde landing); "Nueva conversación" no lo reutiliza
-  const [pendingInitialQuery, setPendingInitialQuery] = useState<string | undefined>(
-    urlQuery,
-  );
-  const clearedUrl = useRef(false);
+
+  // Guardar el query de la URL en un ref estable (no se pierde con re-renders ni router.replace)
+  const initialQueryRef = useRef<string | undefined>(urlQuery);
   const [isLoading, setIsLoading] = useState(false);
 
   const {
@@ -25,22 +23,25 @@ function ChatInner() {
     activeMessages,
     createConversation,
     addMessage,
+    updateMessage,
     selectConversation,
     newConversation,
     deleteConversation,
     setActiveConvId,
   } = useConversations();
 
-  // Quitar ?q= de la URL tras montar para que un chat nuevo no re-dispare el prompt
+  // Limpiar ?q= de la URL al montar para que recargas no re-disparen el prompt
   useEffect(() => {
-    if (urlQuery && !clearedUrl.current) {
-      clearedUrl.current = true;
+    if (urlQuery) {
       router.replace("/chat", { scroll: false });
     }
-  }, [urlQuery, router]);
+    // Solo al montar
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleNewConversation = useCallback(() => {
-    setPendingInitialQuery(undefined);
+    // Al crear una nueva conversación, limpiar el query inicial
+    initialQueryRef.current = undefined;
     newConversation();
     router.replace("/chat", { scroll: false });
   }, [newConversation, router]);
@@ -51,9 +52,6 @@ function ChatInner() {
    */
   const handleSendMessage = async (text: string, history: ChatMessage[]) => {
     if (isLoading) return;
-
-    // Ya no reutilizar el prompt de la URL en chats siguientes
-    setPendingInitialQuery(undefined);
 
     // Crear conversación si no hay una activa
     let convId = activeConvId;
@@ -93,22 +91,46 @@ function ChatInner() {
 
       const data = await res.json();
 
+      const assistantMsgId = `msg-${Date.now() + 1}`;
       const assistantMsg: ChatMessage = {
-        id: `msg-${Date.now() + 1}`,
+        id: assistantMsgId,
         role: "assistant",
         content: data.respuesta_texto || "",
         literaryCard: data.metadata
           ? { respuesta_texto: data.respuesta_texto, metadata: data.metadata }
           : undefined,
         timestamp: new Date(),
-        relatedQuestions: data.relatedQuestions || [],
+        relatedQuestions: [],
         fuentes: data.fuentes || [],
         imagenes_relacionadas: Array.isArray(data.imagenes_relacionadas)
           ? data.imagenes_relacionadas
           : [],
+        isLoadingRelated: true,  // spinner de preguntas
       };
 
       addMessage(convId, assistantMsg);
+
+      // Segunda llamada: preguntas relacionadas generadas por LLM
+      fetch(`${API_BASE_URL}/api/related-questions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: text,
+          answer: data.respuesta_texto || "",
+        }),
+      })
+        .then((r) => r.json())
+        .then((rq) => {
+          updateMessage(convId, assistantMsgId, {
+            relatedQuestions: rq.questions || [],
+            isLoadingRelated: false,
+          });
+        })
+        .catch(() => {
+          // En caso de fallo, quitar el spinner sin mostrar preguntas
+          updateMessage(convId, assistantMsgId, { isLoadingRelated: false });
+        });
+
     } catch (error) {
       console.error("[Chat] Error al contactar el backend:", error);
 
@@ -119,7 +141,7 @@ function ChatInner() {
         id: `msg-${Date.now() + 1}`,
         role: "assistant",
         content: isNetworkError
-          ? "No pude conectarme al servidor. Verificá que el backend esté corriendo (uvicorn) y que Docker con Neo4j esté activo."
+          ? "No pude conectarme al servidor. Verifica que el backend esté corriendo (uvicorn) y que Docker con Neo4j esté activo."
           : `Ocurrió un error al procesar tu consulta. Intenta de nuevo en un momento.`,
         timestamp: new Date(),
         isError: true,
@@ -144,7 +166,7 @@ function ChatInner() {
       <main className="flex-1 flex flex-col min-w-0" style={{ background: "var(--color-bg-primary)" }}>
         <ChatArea
           key={activeConvId ?? "new"}
-          initialQuery={activeConvId ? undefined : pendingInitialQuery}
+          initialQuery={initialQueryRef.current}
           messages={activeMessages}
           onSendMessage={handleSendMessage}
           isLoading={isLoading}
