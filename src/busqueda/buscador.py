@@ -310,6 +310,13 @@ class GraphRAGSearcher:
             logger.info("LLM conectado: %s en %s", Config.OLLAMA_MODEL, Config.OLLAMA_BASE_URL)
         except Exception as e:
             logger.error("No se pudo inicializar ChatOllama: %s", e)
+    
+    def _obtener_llm(self) -> Optional[Any]:
+        """Obtiene o re-inicializa el LLM de forma perezosa si no estaba disponible al arrancar."""
+        if self.llm is not None:
+            return self.llm
+        self._inicializar_llm()
+        return self.llm
 
     # ─── Verificación de conexión ─────────────────────────────────
 
@@ -602,8 +609,13 @@ Contexto recuperado del grafo literario (FUENTE DE VERDAD):
 Pregunta del usuario: {query}"""),
         ])
 
+        llm = self._obtener_llm()
+        if not llm:
+            logger.warning("LLM no disponible (Ollama); devolviendo contexto directo.")
+            return contexto
+
         try:
-            cadena = prompt | self.llm
+            cadena = prompt | llm
 
             def _invocar():
                 return cadena.invoke({
@@ -622,7 +634,7 @@ Pregunta del usuario: {query}"""),
             finally:
                 executor.shutdown(wait=False)
         except Exception as e:
-            logger.error("Error al sintetizar respuesta: %s", e)
+            logger.error("Error al sintetizar respuesta con LLM: %s", e)
             return contexto
 
     # ─── Preguntas relacionadas ───────────────────────────────────

@@ -163,6 +163,24 @@ def health_deep():
     }
 
 
+@app.get("/api/stats")
+def get_stats():
+    """
+    Devuelve el número total de fichas únicas almacenadas en Neo4j.
+    Cuenta los fichaId distintos registrados en el grafo.
+    """
+    try:
+        with db.driver.session() as session:
+            result = session.run(
+                "MATCH (n) WHERE n.fichaId IS NOT NULL "
+                "RETURN count(DISTINCT n.fichaId) AS total"
+            )
+            total_fichas = result.single()["total"]
+        return {"status": "ok", "total_fichas": total_fichas}
+    except Exception as e:
+        return {"status": "error", "message": str(e), "total_fichas": 0}
+
+
 @app.get("/api/debug")
 def debug_search(q: str = "Ramon Isidro"):
     """
