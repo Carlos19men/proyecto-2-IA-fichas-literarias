@@ -659,7 +659,7 @@ REGLAS:
 - FORMATO Markdown (obligatorio en la UI):
   - Títulos de obras, antologías y mitos en **negrita** (ej. **Los piratas de la sabana**).
   - Si enumeras varias obras o ítems, usa una lista con guiones `- ` y UN ítem por línea.
-  - Podés usar cursiva (*texto*) con moderación. No uses HTML.
+  - Puedes usar cursiva (*texto*) con moderación. No uses HTML.
 - Si usas una lista con viñetas (• o -), CADA ítem debe ir en su propia línea
   (salto de línea antes de cada viñeta). Nunca escribas varias viñetas en el mismo renglón."""),
             ("human", """Historial de conversación (solo referencia dialogal):
@@ -728,6 +728,53 @@ Pregunta del usuario: {query}"""),
 
         return preguntas[:3]
 
+    def _reescribir_consulta(self, query: str, history: List[Dict]) -> str:
+        """Reescribe la consulta usando el historial para hacerla independiente."""
+        if not self.llm or not ChatPromptTemplate or not history:
+            return query
+            
+        # Si la consulta es larga, probablemente ya tenga contexto
+        if len(query.split()) > 10:
+            return query
+
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", """Dada la historia de chat y la última pregunta del usuario, reescribe la última pregunta para que sea independiente y contenga los nombres propios completos de los que se está hablando.
+REGLAS:
+- NO respondas la pregunta.
+- DEVUELVE ÚNICAMENTE la pregunta reescrita, sin introducciones ni comillas.
+- NO uses bloques de código markdown ni backticks (```).
+- Si la pregunta ya es clara y tiene el sujeto, devuélvela tal cual."""),
+            ("human", "Historia:\n{historial}\n\nPregunta: {query}\nPregunta independiente:")
+        ])
+        
+        historial_texto = ""
+        for msg in history[-4:]:
+            role = "Usuario" if msg.get("role") == "user" else "Asistente"
+            historial_texto += f"{role}: {msg.get('content', '')}\n"
+            
+        try:
+            cadena = prompt | self.llm
+            def _invocar():
+                return cadena.invoke({"historial": historial_texto, "query": query}).content.strip()
+            
+            executor = ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(_invocar)
+            try:
+                reescrita = future.result(timeout=5.0)
+                # Limpiar comillas si el LLM las puso
+                reescrita = reescrita.strip('"\'')
+                if reescrita and len(reescrita) > 3:
+                    print(f"-> Consulta reescrita por LLM: '{query}' -> '{reescrita}'")
+                    return reescrita
+            except FuturesTimeoutError:
+                logger.warning("Timeout reescribiendo consulta.")
+            finally:
+                executor.shutdown(wait=False)
+        except Exception as e:
+            logger.warning("Error reescribiendo consulta: %s", e)
+            
+        return query
+
     # ─── Punto de entrada principal ───────────────────────────────
 
     def buscar(self, query: str, history: Optional[List[Dict]] = None) -> Dict[str, Any]:
@@ -751,14 +798,69 @@ Pregunta del usuario: {query}"""),
                 "imagenes_relacionadas": [],
             }
 
+        search_query = self._reescribir_consulta(query, history) if history else query
+
         with self.db.driver.session() as session:
-            rol = detectar_rol(query)
-            intent = detectar_intencion(query)
+            rol = detectar_rol(search_query)
+            
+            # --- INTERCEPTAR CONSULTAS DE CATÁLOGO GLOBAL ---
+            if rol in {"lista_autores", "lista_obras", "lista_mitos", "lista_revistas", "lista_agrupaciones", "lista_antologias"}:
+                query_cypher = ""
+                titulo = ""
+                if rol == "lista_autores":
+                    query_cypher = "MATCH (a:Autor) RETURN a.nombres AS n, a.apellidos AS ap ORDER BY n LIMIT 100"
+                    titulo = "¡Claro! Aquí tienes la lista de los **autores** que tengo registrados en mi base de datos (mostrando hasta 100):\n"
+                elif rol == "lista_obras":
+                    query_cypher = "MATCH (o:Obra) WHERE o.titulo IS NOT NULL RETURN o.titulo AS n, '' AS ap ORDER BY n LIMIT 100"
+                    titulo = "¡Por supuesto! Estas son las **obras literarias** que conozco actualmente (mostrando hasta 100):\n"
+                elif rol == "lista_mitos":
+                    query_cypher = "MATCH (m:MitoLeyenda) RETURN m.nombre AS n, '' AS ap ORDER BY n LIMIT 100"
+                    titulo = "¡Con gusto! Estos son los **mitos y leyendas** de los que tengo información (mostrando hasta 100):\n"
+                elif rol == "lista_revistas":
+                    query_cypher = "MATCH (r:Revista) RETURN r.titulo AS n, '' AS ap ORDER BY n LIMIT 100"
+                    titulo = "Aquí tienes las **revistas literarias y publicaciones** que tengo registradas (mostrando hasta 100):\n"
+                elif rol == "lista_agrupaciones":
+                    query_cypher = "MATCH (ag:Agrupacion) RETURN ag.nombre AS n, '' AS ap ORDER BY n LIMIT 100"
+                    titulo = "Estas son las **agrupaciones y movimientos literarios** en mi base de datos (mostrando hasta 100):\n"
+                elif rol == "lista_antologias":
+                    query_cypher = "MATCH (an:Antologia) RETURN an.titulo AS n, '' AS ap ORDER BY n LIMIT 100"
+                    titulo = "¡Claro! Aquí están las **antologías** registradas (mostrando hasta 100):\n"
+                
+                nombres = []
+                try:
+                    for rec in session.run(query_cypher):
+                        n = rec["n"] or ""
+                        ap = rec["ap"] or ""
+                        nombre = f"{n} {ap}".strip()
+                        if nombre and nombre.lower() not in {"desconocido desconocido", "desconocido"}:
+                            nombres.append(nombre)
+                except Exception as e:
+                    logger.warning(f"Error en consulta de catálogo: {e}")
+                
+                if nombres:
+                    respuesta = titulo
+                    # Eliminar duplicados manteniendo el orden
+                    nombres_unicos = list(dict.fromkeys(nombres))
+                    for nombre in nombres_unicos:
+                        respuesta += f"- **{nombre}**\n"
+                else:
+                    respuesta = "Aún no hay registros de este tipo en la base de datos."
+                
+                return {
+                    "respuesta_texto": respuesta,
+                    "metadata": None,
+                    "relatedQuestions": [],
+                    "fuentes": [],
+                    "imagenes_relacionadas": [],
+                }
+            # --- FIN INTERCEPTAR ---
+            
+            intent = detectar_intencion(search_query)
             print(f"-> Paso 0: Rol={rol} / intención RRF={intent}")
             print("-> Paso 1: Buscando coincidencias exactas (Full-Text)...")
-            resultados_ft = self._buscar_fulltext(session, query, limit=5)
+            resultados_ft = self._buscar_fulltext(session, search_query, limit=5)
             print("-> Paso 2: Generando Embedding y buscando similitudes (Vectorial)...")
-            resultados_vec = self._buscar_vectorial(session, query, limit=5)
+            resultados_vec = self._buscar_vectorial(session, search_query, limit=5)
 
             # Ordenar por score real antes de RRF (los índices se concatenan sin orden global)
             resultados_ft = sorted(resultados_ft, key=lambda x: float(x.get("score") or 0), reverse=True)

@@ -790,6 +790,7 @@ def extraer_json_de_ficha(texto_ficha: str, modelo: str | None = None) -> FichaL
     # 2. Crear el Prompt con el mapeo inyectado en el system-prompt
     system_prompt = f"""Eres un experto analista literario e historiador cultural.
 Tu tarea es extraer información del texto y estructurarla exactamente como se te pide.
+Debes responder estrictamente en formato JSON válido.
 
 {mapping_block}
 

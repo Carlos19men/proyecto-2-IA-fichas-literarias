@@ -123,6 +123,21 @@ def detectar_rol(query: str) -> str:
     if not q:
         return ROL_GENERAL
 
+    # Catálogos globales (listas completas de la base de datos)
+    # Se usa $ o se restringe el final para que no atrape: "lístame los autores que escribieron sobre la muerte"
+    if _tiene(r"^(lista|listame|dime|cuales\s+son|muestrame|mencioname).*(autores|escritores|poetas)\s*(que\s+conoces|de\s+la\s+base\s+de\s+datos|que\s+tienes|registrados)?\s*$", q):
+        return "lista_autores"
+    if _tiene(r"^(lista|listame|dime|cuales\s+son|muestrame|mencioname).*(obras|libros|poemarios|novelas|cuentos)\s*(que\s+conoces|de\s+la\s+base\s+de\s+datos|que\s+tienes|registradas)?\s*$", q):
+        return "lista_obras"
+    if _tiene(r"^(lista|listame|dime|cuales\s+son|muestrame|mencioname).*(mitos|leyendas)\s*(que\s+conoces|de\s+la\s+base\s+de\s+datos|que\s+tienes|registrados)?\s*$", q):
+        return "lista_mitos"
+    if _tiene(r"^(lista|listame|dime|cuales\s+son|muestrame|mencioname).*(revistas|periodicos|magazines)\s*(que\s+conoces|de\s+la\s+base\s+de\s+datos|que\s+tienes|registradas)?\s*$", q):
+        return "lista_revistas"
+    if _tiene(r"^(lista|listame|dime|cuales\s+son|muestrame|mencioname).*(agrupaciones|grupos|movimientos)\s*(que\s+conoces|de\s+la\s+base\s+de\s+datos|que\s+tienes|registradas)?\s*$", q):
+        return "lista_agrupaciones"
+    if _tiene(r"^(lista|listame|dime|cuales\s+son|muestrame|mencioname).*(antologias|compilaciones)\s*(que\s+conoces|de\s+la\s+base\s+de\s+datos|que\s+tienes|registradas)?\s*$", q):
+        return "lista_antologias"
+
     # Contenido documental / libro
     if _tiene(
         r"\b(protagonista|pagina|capitulo|extracto|cita|fragmento|texto del|en el libro|segun el (libro|pdf)|pdf)\b",
@@ -143,8 +158,8 @@ def detectar_rol(query: str) -> str:
         return ROL_TEMATICO
 
     # Obras de un autor (catálogo personal)
-    if _tiene(r"\bque\s+obras?\s+(escribio|compilo|publico|tiene)\b", q) or _tiene(
-        r"\b(obras?|poemarios?|novelas?|cuentos?)\s+(escribio|compilo)\b",
+    if _tiene(r"\bque\s+obras?(?:\s+\w+){0,3}\s+(escribio|compilo|publico|tiene)\b", q) or _tiene(
+        r"\b(obras?|poemarios?|novelas?|cuentos?)(?:\s+\w+){0,3}\s+(escribio|compilo)\b",
         q,
     ) or _tiene(
         r"\b(obras?|poemarios?|novelas?|cuentos?)\s+(de|del|de la)\b",
@@ -157,7 +172,7 @@ def detectar_rol(query: str) -> str:
         return ROL_MITO
 
     # Identidad de autor
-    if _tiene(r"\bquien\s+es\b", q) or _tiene(r"\b(biografia|nacio)\b", q):
+    if _tiene(r"\b(quien\s+es|quien\s+fue)\b", q) or _tiene(r"\b(biografia|nacio|vida\s+de)\b", q):
         return ROL_IDENTIDAD
 
     # Contenido genérico “de qué trata” (obra concreta, no lista temática)
