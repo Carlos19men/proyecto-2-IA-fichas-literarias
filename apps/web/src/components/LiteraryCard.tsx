@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect } from "react";
+import { AssistantMarkdown } from "@/components/chat/AssistantMarkdown";
 
 export interface LiteraryCardData {
   respuesta_texto: string;
@@ -168,8 +169,15 @@ export function LiteraryCard({ data, isAnimating = false }: LiteraryCardProps) {
       </div>
 
       {/* Cuerpo — Texto de respuesta */}
-      <div className="p-5" style={{ lineHeight: 1.7, color: "var(--color-text-primary)", fontSize: "0.9375rem" }}>
-        <p>{data.respuesta_texto}</p>
+      <div
+        className="p-5"
+        style={{
+          lineHeight: 1.7,
+          color: "var(--color-text-primary)",
+          fontSize: "0.9375rem",
+        }}
+      >
+        <AssistantMarkdown text={data.respuesta_texto || ""} />
       </div>
 
       {/* Footer multimedia — solo si hay archivos reales */}

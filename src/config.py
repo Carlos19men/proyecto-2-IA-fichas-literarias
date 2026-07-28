@@ -29,6 +29,22 @@ class Config:
     MONGO_DB = os.getenv("MONGO_DB", "letrascopio")
     MONGO_GRIDFS_PDF_BUCKET = os.getenv("MONGO_GRIDFS_PDF_BUCKET", "pdf_originals")
     MONGO_GRIDFS_TEXT_BUCKET = os.getenv("MONGO_GRIDFS_TEXT_BUCKET", "pdf_raw_text")
+    MONGO_GRIDFS_MEDIA_BUCKET = os.getenv("MONGO_GRIDFS_MEDIA_BUCKET", "media_originals")
+
+    # Imágenes relacionadas (JPG/PNG durables)
+    MEDIA_MAX_BYTES = int(os.getenv("MEDIA_MAX_BYTES", str(8 * 1024 * 1024)))
+    MEDIA_MAX_PIXELS = int(os.getenv("MEDIA_MAX_PIXELS", str(40_000_000)))
+    MEDIA_ALLOWED_MIME = tuple(
+        m.strip()
+        for m in os.getenv("MEDIA_ALLOWED_MIME", "image/jpeg,image/png").split(",")
+        if m.strip()
+    )
+    MEDIA_ALLOWED_EXTENSIONS = tuple(
+        e.strip().lower().lstrip(".")
+        for e in os.getenv("MEDIA_ALLOWED_EXTENSIONS", "jpg,jpeg,png").split(",")
+        if e.strip()
+    )
+    CHAT_MAX_RELATED_IMAGES = int(os.getenv("CHAT_MAX_RELATED_IMAGES", "6"))
 
     # PDF ingestion V2
     PDF_INGESTION_V2 = os.getenv("PDF_INGESTION_V2", "true").lower() in {"1", "true", "yes", "on"}

@@ -13,6 +13,7 @@ export type SupportedExtension =
   | ".docx"
   | ".doc"
   | ".jpg"
+  | ".jpeg"
   | ".png"
   | ".mp3"
   | ".mp4";
@@ -24,6 +25,7 @@ const SUPPORTED_EXTENSIONS: SupportedExtension[] = [
   ".docx",
   ".doc",
   ".jpg",
+  ".jpeg",
   ".png",
   ".mp3",
   ".mp4",
@@ -42,11 +44,17 @@ export function getSupportedExtensions(): string[] {
   return [...SUPPORTED_EXTENSIONS];
 }
 
-const MEDIA_EXTENSIONS: SupportedExtension[] = [".jpg", ".png", ".mp3", ".mp4"];
+const MEDIA_EXTENSIONS: SupportedExtension[] = [".jpg", ".jpeg", ".png", ".mp3", ".mp4"];
+const IMAGE_EXTENSIONS: SupportedExtension[] = [".jpg", ".jpeg", ".png"];
 
 /** True si el archivo es multimedia (no debe convertirse a texto ni mandarse al LLM). */
 export function isMediaFile(filename: string): boolean {
   return MEDIA_EXTENSIONS.includes(getExtension(filename) as SupportedExtension);
+}
+
+/** True si es imagen durable (JPG/JPEG/PNG) que debe subirse a /api/multimedia/imagenes. */
+export function isImageFile(filename: string): boolean {
+  return IMAGE_EXTENSIONS.includes(getExtension(filename) as SupportedExtension);
 }
 
 export async function fileToText(file: File): Promise<string> {
@@ -63,6 +71,7 @@ export async function fileToText(file: File): Promise<string> {
       return extractTextViaBackend(file);
 
     case ".jpg":
+    case ".jpeg":
     case ".png":
       return `[Imagen: ${file.name} — ${(file.size / 1024).toFixed(1)} KB. Extracción OCR pendiente para PRO-22]`;
 

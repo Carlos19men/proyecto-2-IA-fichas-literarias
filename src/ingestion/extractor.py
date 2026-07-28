@@ -106,11 +106,75 @@ def normalizar_persona(p) -> dict | None:
 
 def extraer_string_de_multimedia(val) -> str | None:
     """ Convierte objetos multimedia u otros tipos devueltos por error en un string (ej. enlace/ruta). """
-    if not val:
+    if val is None or val is False:
         return None
     if isinstance(val, dict):
-        return val.get("enlace") or val.get("ruta") or val.get("url") or str(val)
-    return str(val)
+        enlace = val.get("enlace") or val.get("ruta") or val.get("url")
+        if enlace:
+            return str(enlace)
+        return None
+    texto = str(val).strip()
+    return texto or None
+
+
+def _sanear_texto_completo_entidad(entidad: dict) -> None:
+    """
+    El LLM a veces pone un objeto multimedia en texto_completo.
+    Si trae enlace útil → multimedia; si no → None (los libros van por chunks).
+    """
+    if not isinstance(entidad, dict):
+        return
+    tc = entidad.get("texto_completo")
+    if tc is None:
+        return
+    if isinstance(tc, str):
+        return
+    if isinstance(tc, dict):
+        media = normalizar_multimedia(tc)
+        if media:
+            lista = entidad.get("multimedia")
+            if not isinstance(lista, list):
+                lista = []
+            lista.append(media)
+            entidad["multimedia"] = lista
+        entidad["texto_completo"] = None
+        return
+    # listas u otros tipos
+    entidad["texto_completo"] = None if not tc else str(tc)
+
+
+def _sanear_obra_dict(o: dict) -> dict:
+    """Normaliza un dict de obra para ObraSchema."""
+    if "nombres" in o and "titulo" not in o:
+        o["titulo"] = o.pop("nombres")
+    if "nombre" in o and "titulo" not in o:
+        o["titulo"] = o.pop("nombre")
+    if "titulo" not in o or not o["titulo"]:
+        o["titulo"] = "sin título"
+    if "genero" not in o or not o["genero"]:
+        o["genero"] = "desconocido"
+    else:
+        gen = o.get("genero")
+        if isinstance(gen, list):
+            o["genero"] = ", ".join(str(g) for g in gen)
+    if "fecha_publicacion" not in o or o["fecha_publicacion"] is None:
+        o["fecha_publicacion"] = "desconocida"
+    else:
+        o["fecha_publicacion"] = str(o["fecha_publicacion"])
+    if "idioma_original" not in o or not o["idioma_original"]:
+        o["idioma_original"] = "español"
+    if "lugar_publicacion" in o:
+        lugar = o["lugar_publicacion"]
+        if isinstance(lugar, dict) and lugar.get("editorial") and not o.get("editorial"):
+            o["editorial"] = lugar.pop("editorial", None)
+        o["lugar_publicacion"] = normalizar_lugar(o.get("lugar_publicacion"))
+    _sanear_texto_completo_entidad(o)
+    if "multimedia" in o and isinstance(o["multimedia"], list):
+        o["multimedia"] = [m for item in o["multimedia"] if item and (m := normalizar_multimedia(item))]
+    elif "multimedia" in o and isinstance(o["multimedia"], dict):
+        m = normalizar_multimedia(o["multimedia"])
+        o["multimedia"] = [m] if m else []
+    return o
 
 
 def normalizar_multimedia(m) -> dict | None:
@@ -306,16 +370,36 @@ def normalizar_json_antes_de_pydantic(data: dict) -> dict:
                     partes.append(f"{k}: {v}")
             autor["contexto_vivio"] = ", ".join(partes)
 
-        # Corregir familiares_destacados
+        # Corregir familiares_destacados (descartar vacíos del LLM)
         fams = autor.get("familiares_destacados")
         if isinstance(fams, list):
-            autor["familiares_destacados"] = [normalizar_persona(f) for f in fams if f]
+            limpios = []
+            for f in fams:
+                if not f:
+                    continue
+                p = normalizar_persona(f)
+                if not p:
+                    continue
+                if not any(p.get(k) for k in ("nombres", "apellidos", "rol")):
+                    continue
+                limpios.append(p)
+            autor["familiares_destacados"] = limpios
 
         # Corregir imagen_autor y audio_voz
         if "imagen_autor" in autor:
             autor["imagen_autor"] = extraer_string_de_multimedia(autor["imagen_autor"])
         if "audio_voz" in autor:
             autor["audio_voz"] = extraer_string_de_multimedia(autor["audio_voz"])
+
+        # Nulls en opcionales string → None / default
+        for opt_key in ("seudonimo", "tematica_principal", "contexto_vivio", "fecha_nacimiento", "fecha_fallecimiento"):
+            if opt_key in autor and autor[opt_key] is None:
+                pass  # Optional[str] acepta None
+        # Campos required string nunca null
+        if autor.get("sexo") is None:
+            completar_sexo_autor(autor)
+        if autor.get("genero_principal") is None:
+            autor["genero_principal"] = "desconocido"
 
         # Corregir multimedia del autor
         mult = autor.get("multimedia")
@@ -328,31 +412,9 @@ def normalizar_json_antes_de_pydantic(data: dict) -> dict:
         # Corregir obras del autor
         obras = autor.get("obras")
         if isinstance(obras, list):
-            for o in obras:
-                if isinstance(o, dict):
-                    if "nombres" in o and "titulo" not in o:
-                        o["titulo"] = o.pop("nombres")
-                    if "nombre" in o and "titulo" not in o:
-                        o["titulo"] = o.pop("nombre")
-                    # Campos requeridos para Obra
-                    if "titulo" not in o or not o["titulo"]:
-                        o["titulo"] = "sin título"
-                    if "genero" not in o or not o["genero"]:
-                        o["genero"] = "desconocido"
-                    else:
-                        gen = o.get("genero")
-                        if isinstance(gen, list):
-                            o["genero"] = ", ".join(str(g) for g in gen)
-                    if "fecha_publicacion" not in o or o["fecha_publicacion"] is None:
-                        o["fecha_publicacion"] = "desconocida"
-                    else:
-                        o["fecha_publicacion"] = str(o["fecha_publicacion"])
-                    if "idioma_original" not in o or not o["idioma_original"]:
-                        o["idioma_original"] = "español"
-                    if "lugar_publicacion" in o:
-                        o["lugar_publicacion"] = normalizar_lugar(o["lugar_publicacion"])
-                    if "multimedia" in o and isinstance(o["multimedia"], list):
-                        o["multimedia"] = [m for item in o["multimedia"] if item and (m := normalizar_multimedia(item))]
+            autor["obras"] = [_sanear_obra_dict(o) for o in obras if isinstance(o, dict)]
+        elif isinstance(obras, dict):
+            autor["obras"] = [_sanear_obra_dict(obras)]
 
         # Corregir críticas del autor
         criticas = autor.get("criticas")
@@ -469,40 +531,17 @@ def normalizar_json_antes_de_pydantic(data: dict) -> dict:
             data.pop(key, None)
             continue
         if key in data:
-            val = data.get(key)
+            val = data.pop(key)
             if isinstance(val, dict):
                 val = [val]
-            if isinstance(val, list):
-                if isinstance(autor, dict) and not autor.get("obras"):
-                    for o in val:
-                        if isinstance(o, dict):
-                            if "nombres" in o and "titulo" not in o:
-                                o["titulo"] = o.pop("nombres")
-                            if "nombre" in o and "titulo" not in o:
-                                o["titulo"] = o.pop("nombre")
-                            if "titulo" not in o or not o["titulo"]:
-                                o["titulo"] = "sin título"
-                            if "genero" not in o or not o["genero"]:
-                                o["genero"] = "desconocido"
-                            else:
-                                gen = o.get("genero")
-                                if isinstance(gen, list):
-                                    o["genero"] = ", ".join(str(g) for g in gen)
-                            if "fecha_publicacion" not in o or o["fecha_publicacion"] is None:
-                                o["fecha_publicacion"] = "desconocida"
-                            else:
-                                o["fecha_publicacion"] = str(o["fecha_publicacion"])
-                            if "idioma_original" not in o or not o["idioma_original"]:
-                                o["idioma_original"] = "español"
-                            if "lugar_publicacion" in o:
-                                o["lugar_publicacion"] = normalizar_lugar(o["lugar_publicacion"])
-                            if "multimedia" in o and isinstance(o["multimedia"], list):
-                                o["multimedia"] = [m for item in o["multimedia"] if item and (m := normalizar_multimedia(item))]
-                    autor["obras"] = val
+            if isinstance(val, list) and isinstance(autor, dict):
+                existentes = autor.get("obras") if isinstance(autor.get("obras"), list) else []
+                nuevas = [_sanear_obra_dict(o) for o in val if isinstance(o, dict)]
+                autor["obras"] = existentes + nuevas
 
     for key in ["critica", "criticas"]:
         if key in data:
-            val = data.get(key)
+            val = data.pop(key)
             if isinstance(val, dict):
                 val = [val]
             if isinstance(val, list):
@@ -526,6 +565,14 @@ def normalizar_json_antes_de_pydantic(data: dict) -> dict:
                             if "referencia_bibliografica" not in c or not c["referencia_bibliografica"]:
                                 c["referencia_bibliografica"] = "no disponible"
                     autor["criticas"] = val
+
+    # Revistas / mitos: texto_completo mal tipado
+    for rev in data.get("revistas") or []:
+        if isinstance(rev, dict):
+            _sanear_texto_completo_entidad(rev)
+    for mito in data.get("mitos_leyendas") or []:
+        if isinstance(mito, dict):
+            _sanear_texto_completo_entidad(mito)
 
     if "multimedia" in data:
         val = data.pop("multimedia")

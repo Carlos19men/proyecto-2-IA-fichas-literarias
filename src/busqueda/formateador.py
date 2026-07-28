@@ -12,10 +12,39 @@ def formatear_contexto(datos_enriquecidos: dict) -> str:
     """Convierte los datos enriquecidos en texto legible para el LLM."""
     partes: List[str] = []
 
+    primaria_tipo = datos_enriquecidos.get("entidad_primaria_tipo")
+    primaria_etiqueta = datos_enriquecidos.get("entidad_primaria_etiqueta")
+    modo_lista = (
+        datos_enriquecidos.get("modo_tematico")
+        or datos_enriquecidos.get("modo_multi")
+        or primaria_tipo in {"Tematico", "Multi"}
+    )
+    if primaria_tipo or primaria_etiqueta:
+        partes.append(
+            f"ENTIDAD PRIMARIA: {primaria_tipo or '?'} — {primaria_etiqueta or ''}".strip(" —")
+        )
+        if modo_lista:
+            partes.append(
+                "  (Modo TEMÁTICO/MULTI: enumera las obras, fragmentos y entidades "
+                "listadas abajo que respondan al tema; no te limites a un solo autor.)"
+            )
+        else:
+            partes.append(
+                "  (Responde SOLO con esta entidad y sus evidencias; "
+                "no uses autores u obras no listados aquí.)"
+            )
+
     autor = datos_enriquecidos.get("autor")
-    if autor:
+    # En listas temáticas: primero obras/evidencias; el autor suelto sesga al LLM
+    if autor and not modo_lista:
         nombre = f"{autor.get('nombres', '')} {autor.get('apellidos', '')}".strip()
-        partes.append(f"AUTOR: {nombre}")
+        rol = datos_enriquecidos.get("relacion_autor")
+        etiqueta_autor = "AUTOR"
+        if rol == "COMPILO":
+            etiqueta_autor = "COMPILADOR"
+        elif primaria_tipo in {"Obra", "Antologia"} and rol:
+            etiqueta_autor = f"AUTOR ({rol})"
+        partes.append(f"{etiqueta_autor}: {nombre}")
         # nombre_completo puede ser diferente al compuesto
         nc = autor.get("nombre_completo", "")
         if nc and nc.strip() != nombre:
@@ -35,17 +64,57 @@ def formatear_contexto(datos_enriquecidos: dict) -> str:
         if lugar_fall:
             partes.append(f"  Lugar de fallecimiento: {lugar_fall}")
 
-        _agregar_si_existe(partes, autor, "actividad_relevante", "Actividad")
-        _agregar_si_existe(partes, autor, "contexto_vivio", "Contexto")
-        _agregar_si_existe(partes, autor, "tematica_principal", "Temática principal")
-        _agregar_si_existe(partes, autor, "genero_principal", "Género principal")
+        # Bio completa solo si la entidad primaria ES el autor
+        if primaria_tipo in (None, "Autor"):
+            _agregar_si_existe(partes, autor, "actividad_relevante", "Actividad")
+            _agregar_si_existe(partes, autor, "contexto_vivio", "Contexto")
+            _agregar_si_existe(partes, autor, "tematica_principal", "Temática principal")
+            _agregar_si_existe(partes, autor, "genero_principal", "Género principal")
+            _agregar_si_existe(partes, autor, "text", "Resumen biográfico")
+
+    obra = datos_enriquecidos.get("obra")
+    if obra:
+        partes.append(f"\nOBRA: {obra.get('titulo', 'Sin título')}")
+        if obra.get("autor_nombre"):
+            partes.append(f"  Autor: {obra['autor_nombre']}")
+        _agregar_si_existe(partes, obra, "genero", "Género")
+        _agregar_si_existe(partes, obra, "fecha_publicacion", "Publicación")
+        _agregar_si_existe(partes, obra, "editorial", "Editorial")
+        _agregar_si_existe(partes, obra, "descripcion", "Descripción")
 
     for o in datos_enriquecidos.get("obras", []):
+        if obra and o.get("fichaId") and o.get("fichaId") == obra.get("fichaId"):
+            continue
+        # Evitar bibliografías enormes de autores secundarios (no en listas temáticas)
+        if (
+            not modo_lista
+            and primaria_tipo
+            and primaria_tipo != "Autor"
+            and len(partes) > 40
+        ):
+            break
         partes.append(f"\nOBRA: {o.get('titulo', 'Sin título')}")
+        if o.get("autor_nombre"):
+            partes.append(f"  Autor: {o['autor_nombre']}")
         _agregar_si_existe(partes, o, "genero", "Género")
         _agregar_si_existe(partes, o, "fecha_publicacion", "Publicación")
         _agregar_si_existe(partes, o, "editorial", "Editorial")
         _agregar_si_existe(partes, o, "descripcion", "Descripción")
+
+    antologia = datos_enriquecidos.get("antologia")
+    if antologia:
+        partes.append(f"\nANTOLOGÍA: {antologia.get('titulo', 'Sin título')}")
+        _agregar_si_existe(partes, antologia, "autor_antologia", "Compilador (campo)")
+        _agregar_si_existe(partes, antologia, "autor", "Compilador (campo)")
+        _agregar_si_existe(partes, antologia, "descripcion", "Descripción")
+        _agregar_si_existe(partes, antologia, "fecha_publicacion", "Publicación")
+
+    for an in datos_enriquecidos.get("antologias", []):
+        if antologia and an.get("fichaId") == antologia.get("fichaId"):
+            continue
+        partes.append(f"\nANTOLOGÍA: {an.get('titulo', 'Sin título')}")
+        _agregar_si_existe(partes, an, "autor_antologia", "Compilador")
+        _agregar_si_existe(partes, an, "descripcion", "Descripción")
 
     for c in datos_enriquecidos.get("criticas", []):
         partes.append(f"\nCRÍTICA: {c.get('titulo', 'Sin título')}")
@@ -56,10 +125,24 @@ def formatear_contexto(datos_enriquecidos: dict) -> str:
         partes.append(f"\nAGRUPACIÓN: {ag.get('nombre', 'Sin nombre')}")
         _agregar_si_existe(partes, ag, "caracteristica_general", "Característica")
 
+    mito = datos_enriquecidos.get("mito")
+    if mito:
+        partes.append(f"\nMITO/LEYENDA: {mito.get('titulo', 'Sin título')}")
+        _agregar_si_existe(partes, mito, "descripcion", "Descripción")
+        _agregar_si_existe(partes, mito, "tema_principal", "Tema")
+        texto = mito.get("texto_completo") or ""
+        if texto:
+            partes.append(f"  Texto: {texto[:1200]}")
+
     for m in datos_enriquecidos.get("mitos", []):
+        if mito and m.get("fichaId") == mito.get("fichaId"):
+            continue
         partes.append(f"\nMITO/LEYENDA: {m.get('titulo', 'Sin título')}")
         _agregar_si_existe(partes, m, "descripcion", "Descripción")
         _agregar_si_existe(partes, m, "tema_principal", "Tema")
+        texto = m.get("texto_completo") or ""
+        if texto:
+            partes.append(f"  Texto: {texto[:1200]}")
 
     documento = datos_enriquecidos.get("documento")
     if documento:
@@ -90,12 +173,29 @@ def formatear_contexto(datos_enriquecidos: dict) -> str:
 
 
 def construir_metadata_autor(datos: dict) -> Optional[dict]:
-    """Construye el objeto metadata compatible con LiteraryCard del front-end."""
+    """
+    Construye el objeto metadata compatible con LiteraryCard.
+    Solo si hay un autor probado ligado a la entidad primaria.
+    No inventa tarjeta para mitos sin autor.
+    """
+    primaria = datos.get("entidad_primaria_tipo")
+    if primaria == "MitoLeyenda":
+        return None
+
     autor = datos.get("autor")
     if not autor:
         return None
 
+    # Para obra/antología: solo si la relación está marcada/probada
+    if primaria in {"Obra", "Antologia"}:
+        if not datos.get("relacion_autor") and not datos.get("autor_probado"):
+            # Si el enriquecimiento trajo autor vía ESCRIBIO/COMPILO, aceptamos
+            # (enriquecer_obra setea relacion_autor)
+            pass
+
     nombre = f"{autor.get('nombres', '')} {autor.get('apellidos', '')}".strip()
+    if not nombre:
+        nombre = (autor.get("nombre_completo") or "").strip()
     if not nombre:
         return None
 
@@ -111,7 +211,7 @@ def construir_metadata_autor(datos: dict) -> Optional[dict]:
 
     disciplina = autor.get("genero_principal", "Literatura")
 
-    # Multimedia clasificada
+    # Multimedia clasificada (solo del autor / datos ya acotados)
     imagenes, audios, pdfs = _clasificar_multimedia(autor, datos.get("multimedia", []))
 
     return {

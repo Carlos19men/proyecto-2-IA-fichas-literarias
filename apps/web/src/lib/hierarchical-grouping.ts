@@ -23,8 +23,42 @@ export interface MultimediaPayloadItem {
   nombre: string;
   tipo?: string;
   doc_id?: string;
+  media_id?: string;
+  mime_type?: string;
+  width?: number;
+  height?: number;
+  enlace?: string;
   destino?: DestinoMultimediaApi;
   titulo_destino?: string;
+}
+
+/** Construye el item de multimedia para generar-ficha-grupo. */
+export function payloadDesdeArchivoMedia(opts: {
+  nombre: string;
+  destino?: DestinoMultimediaApi;
+  titulo_destino?: string;
+  docId?: string;
+  mediaId?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  enlace?: string;
+  tipo?: string;
+}): MultimediaPayloadItem {
+  const item: MultimediaPayloadItem = { nombre: opts.nombre };
+  if (opts.tipo) item.tipo = opts.tipo;
+  if (opts.destino) item.destino = opts.destino;
+  if (opts.titulo_destino) item.titulo_destino = opts.titulo_destino;
+  if (opts.docId) item.doc_id = opts.docId;
+  if (opts.mediaId) {
+    item.media_id = opts.mediaId;
+    item.tipo = opts.tipo || "imagen";
+    if (opts.mimeType) item.mime_type = opts.mimeType;
+    if (opts.width != null) item.width = opts.width;
+    if (opts.height != null) item.height = opts.height;
+    if (opts.enlace) item.enlace = opts.enlace;
+  }
+  return item;
 }
 
 /** Destinos de API válidos en v1 (crítica/agrupación quedan fuera del schema). */

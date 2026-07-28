@@ -1,0 +1,116 @@
+[
+  {
+    "id": "q1_pirrongelli_identidad",
+    "query": "¿Quién es Oscar Pirrongelli?",
+    "rol_esperado": "identidad_autor",
+    "require_metadata_nombre_contains": ["Pirrongelli"],
+    "forbid_metadata_nombre_contains": ["Jean", "Aristeguieta", "Teresa", "Coraspe", "Montes"],
+    "require_fuente_nombre_contains_any": ["Pirrongelli"],
+    "forbid_respuesta_contains": [],
+    "require_respuesta_contains_any": ["Pirrongelli"],
+    "imagenes": {
+      "allow_entidad_nombre_contains": ["Pirrongelli", "Antolog"],
+      "forbid_entidad_nombre_contains": ["Jean", "Teresa", "Coraspe", "Montes", "Peraza"]
+    }
+  },
+  {
+    "id": "q2_antologia_atribucion",
+    "query": "¿Quién escribió la Antología de la antigua y la actual poesía guayanesa?",
+    "rol_esperado": "atribucion_obra",
+    "require_metadata_nombre_contains": ["Pirrongelli"],
+    "forbid_metadata_nombre_contains": ["Jean", "Aristeguieta", "Teresa", "Coraspe"],
+    "require_fuente_nombre_contains_any": ["Antolog", "Pirrongelli"],
+    "forbid_respuesta_contains": ["Jean Aristeguieta"],
+    "require_respuesta_contains_any": ["Pirrongelli"],
+    "imagenes": {
+      "allow_entidad_nombre_contains": ["Pirrongelli", "Antolog"],
+      "forbid_entidad_nombre_contains": ["Jean", "Teresa", "Coraspe", "Montes"]
+    }
+  },
+  {
+    "id": "q3_teresa_identidad",
+    "query": "¿Quién es Teresa Coraspe?",
+    "rol_esperado": "identidad_autor",
+    "require_metadata_nombre_contains": ["Teresa", "Coraspe"],
+    "forbid_metadata_nombre_contains": ["Jean", "Pirrongelli", "Montes", "Peraza"],
+    "require_fuente_nombre_contains_any": ["Coraspe", "Teresa"],
+    "forbid_respuesta_contains": ["Jean Aristeguieta"],
+    "require_respuesta_contains_any": ["Coraspe"],
+    "imagenes": {
+      "allow_entidad_nombre_contains": ["Teresa", "Coraspe", "Casa", "Vértice", "Vertice", "huesos", "silencio", "Tanta"],
+      "forbid_entidad_nombre_contains": ["Jean", "Pirrongelli", "Montes", "Peraza"]
+    }
+  },
+  {
+    "id": "q4_teresa_obras",
+    "query": "¿Qué obras escribió Teresa Coraspe?",
+    "rol_esperado": "obras_de_autor",
+    "require_metadata_nombre_contains": ["Teresa", "Coraspe"],
+    "forbid_metadata_nombre_contains": ["Jean", "Pirrongelli", "Montes"],
+    "require_fuente_nombre_contains_any": ["Coraspe", "Teresa", "Casa", "Vértice", "Vertice", "huesos"],
+    "forbid_respuesta_contains": ["Jean Aristeguieta"],
+    "require_respuesta_contains_any": ["Coraspe"],
+    "imagenes": {
+      "allow_entidad_nombre_contains": ["Teresa", "Coraspe", "Casa", "Vértice", "Vertice", "huesos", "silencio", "Tanta"],
+      "forbid_entidad_nombre_contains": ["Jean", "Pirrongelli", "Montes"]
+    }
+  },
+  {
+    "id": "q5_piratas_autor",
+    "query": "¿Quién escribió Los piratas de la sabana?",
+    "rol_esperado": "atribucion_obra",
+    "require_metadata_nombre_contains": ["Peraza"],
+    "forbid_metadata_nombre_contains": ["Jean", "Pirrongelli", "Teresa", "Montes"],
+    "require_fuente_nombre_contains_any": ["piratas", "Peraza"],
+    "forbid_fuente_nombre_contains": ["Teresa", "Coraspe", "Jean", "Aristeguieta", "Serpiente"],
+    "forbid_respuesta_contains": ["Jean Aristeguieta"],
+    "require_respuesta_contains_any": ["Peraza"],
+    "imagenes": {
+      "allow_entidad_nombre_contains": ["Peraza", "piratas"],
+      "forbid_entidad_nombre_contains": ["Jean", "Teresa", "Pirrongelli", "Montes"]
+    }
+  },
+  {
+    "id": "q6_piratas_contenido",
+    "query": "¿De qué trata Los piratas de la sabana?",
+    "rol_esperado": "contenido_documental",
+    "require_metadata_nombre_contains": null,
+    "forbid_metadata_nombre_contains": ["Jean", "Teresa", "Pirrongelli", "Montes"],
+    "require_fuente_nombre_contains_any": ["piratas", "Peraza", "Chunk", "Documento"],
+    "forbid_fuente_nombre_contains": ["Teresa", "Coraspe", "Jean", "Aristeguieta", "Serpiente"],
+    "forbid_respuesta_contains": ["Jean Aristeguieta"],
+    "require_respuesta_contains_any": ["pirata", "sabana", "Peraza", "Callao", "minería", "mineria"],
+    "imagenes": {
+      "allow_entidad_nombre_contains": ["Peraza", "piratas"],
+      "forbid_entidad_nombre_contains": ["Jean", "Teresa", "Pirrongelli", "Montes"]
+    }
+  },
+  {
+    "id": "q7_montes_identidad",
+    "query": "¿Quién es Ramón Isidro Montes?",
+    "rol_esperado": "identidad_autor",
+    "require_metadata_nombre_contains": ["Montes"],
+    "forbid_metadata_nombre_contains": ["Jean", "Teresa", "Pirrongelli", "Peraza"],
+    "require_fuente_nombre_contains_any": ["Montes"],
+    "forbid_respuesta_contains": ["Jean Aristeguieta"],
+    "require_respuesta_contains_any": ["Montes"],
+    "imagenes": {
+      "allow_entidad_nombre_contains": ["Montes", "Serpiente", "Ensayos"],
+      "forbid_entidad_nombre_contains": ["Jean", "Teresa", "Pirrongelli", "Peraza"]
+    }
+  },
+  {
+    "id": "q8_serpiente_mito",
+    "query": "¿Cuál es el mito de la Serpiente?",
+    "rol_esperado": "mito",
+    "require_metadata_nombre_contains": null,
+    "forbid_metadata_nombre_contains": ["Jean", "Teresa", "Pirrongelli", "Peraza"],
+    "require_fuente_nombre_contains_any": ["Serpiente", "Mito", "Montes"],
+    "forbid_respuesta_contains": ["Jean Aristeguieta"],
+    "require_respuesta_contains_any": ["Serpiente", "serpiente"],
+    "imagenes": {
+      "allow_entidad_nombre_contains": ["Serpiente", "Montes", "Armellada", "mito"],
+      "forbid_entidad_nombre_contains": ["Jean", "Teresa", "Pirrongelli", "Peraza"]
+    }
+  }
+]

@@ -84,11 +84,23 @@ class ChatFuente(BaseModel):
     enlace: Optional[str] = None
 
 
+class ChatImagenRelacionada(BaseModel):
+    id: str
+    url: str
+    nombre: Optional[str] = None
+    entidad_tipo: Optional[str] = None
+    entidad_id: Optional[str] = None
+    entidad_nombre: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+
+
 class ChatResponse(BaseModel):
     respuesta_texto: str
     metadata: Optional[ChatMetadata] = None
     relatedQuestions: List[str] = []
     fuentes: List[ChatFuente] = []
+    imagenes_relacionadas: List[ChatImagenRelacionada] = []
 
 
 # ─── Endpoints ────────────────────────────────────────────────────
@@ -494,6 +506,43 @@ def descargar_documento_archivo(doc_id: str):
     )
 
 
+@app.post("/api/multimedia/imagenes", status_code=201)
+async def upload_imagen(archivo: UploadFile = File(...)):
+    """Sube una imagen JPG/PNG a GridFS y devuelve media_id + enlace servible."""
+    from src.ingestion.media.service import MediaIngestionService, MediaValidationError
+
+    nombre = archivo.filename or "imagen.jpg"
+    contenido = await archivo.read()
+    try:
+        resp = MediaIngestionService().ingest_bytes(filename=nombre, content=contenido)
+    except MediaValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Error al ingerir imagen")
+        raise HTTPException(status_code=500, detail=f"No se pudo ingerir la imagen: {exc}")
+    return resp.model_dump()
+
+
+@app.get("/api/multimedia/{media_id}/archivo")
+def descargar_multimedia_archivo(media_id: str):
+    """Sirve una imagen durable inline con MIME correcto."""
+    from src.ingestion.media.service import MediaIngestionService
+
+    svc = MediaIngestionService()
+    try:
+        stream, doc = svc.open_stream(media_id)
+    except (KeyError, FileNotFoundError):
+        raise HTTPException(status_code=404, detail="Imagen no encontrada")
+    return StreamingResponse(
+        stream,
+        media_type=doc.mime or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'inline; filename="{doc.nombre_original}"',
+            "Cache-Control": "public, max-age=86400",
+        },
+    )
+
+
 @app.get("/api/documentos/{doc_id}/texto")
 def descargar_documento_texto(doc_id: str):
     from src.ingestion.pdf.service import PdfIngestionService
@@ -701,6 +750,11 @@ class MultimediaGrupoRequest(BaseModel):
     nombre: str
     tipo: Optional[str] = None
     doc_id: Optional[str] = None
+    media_id: Optional[str] = None
+    mime_type: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    enlace: Optional[str] = None
     # Destino jerárquico (PRO-33): autor|obra|mito|revista|antologia|raiz
     destino: Optional[str] = None
     titulo_destino: Optional[str] = None
@@ -945,6 +999,23 @@ def generar_ficha_grupo(request: GenerarFichaGrupoRequest):
         if m.doc_id:
             item["enlace"] = f"/api/documentos/{m.doc_id}/archivo"
             item["doc_id"] = m.doc_id
+        if m.media_id:
+            from src.ingestion.media.utils import media_enlace
+
+            item["media_id"] = m.media_id
+            item["enlace"] = m.enlace or media_enlace(m.media_id)
+            if m.mime_type:
+                item["mime_type"] = m.mime_type
+            if m.width is not None:
+                item["width"] = m.width
+            if m.height is not None:
+                item["height"] = m.height
+        elif m.enlace:
+            from src.ingestion.media.utils import es_url_imagen_directa
+
+            # Solo aceptar URLs externas si son enlaces directos a imagen
+            if es_url_imagen_directa(m.enlace) or m.enlace.startswith("/api/"):
+                item["enlace"] = m.enlace
         if m.destino:
             item["destino"] = m.destino
         if m.titulo_destino:
@@ -1100,4 +1171,9 @@ def chat(request: ChatRequest):
         metadata=ChatMetadata(**resultado["metadata"]) if resultado.get("metadata") else None,
         relatedQuestions=resultado.get("relatedQuestions", []),
         fuentes=[ChatFuente(**f) for f in resultado.get("fuentes", []) if isinstance(f, dict)],
+        imagenes_relacionadas=[
+            ChatImagenRelacionada(**img)
+            for img in resultado.get("imagenes_relacionadas", [])
+            if isinstance(img, dict)
+        ],
     )

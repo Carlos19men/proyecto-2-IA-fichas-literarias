@@ -46,6 +46,14 @@ def text_bucket() -> GridFSBucket:
     return GridFSBucket(get_db(), bucket_name=Config.MONGO_GRIDFS_TEXT_BUCKET)
 
 
+def media_bucket() -> GridFSBucket:
+    return GridFSBucket(get_db(), bucket_name=Config.MONGO_GRIDFS_MEDIA_BUCKET)
+
+
+def media_documents_col() -> Collection:
+    return get_db()["media_documents"]
+
+
 def ensure_indexes() -> None:
     """Crea índices únicos e índices de trabajo de forma idempotente."""
     documents_col().create_index("doc_id", unique=True)
@@ -61,6 +69,9 @@ def ensure_indexes() -> None:
 
     chunks_col().create_index("chunk_id", unique=True)
     chunks_col().create_index([("doc_id", ASCENDING), ("order", ASCENDING)])
+
+    media_documents_col().create_index("media_id", unique=True)
+    media_documents_col().create_index("content_sha256", unique=True)
 
 
 def ping_mongo() -> bool:

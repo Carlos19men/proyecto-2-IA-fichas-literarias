@@ -15,8 +15,26 @@ from typing import Any, Dict, List, Optional
 
 from src.database.connection import db
 from src.config import Config
-from src.busqueda.enriquecimiento import enriquecer_autor, enriquecer_obra
+from src.busqueda.enriquecimiento import (
+    enriquecer_antologia,
+    enriquecer_autor,
+    enriquecer_mito,
+    enriquecer_obra,
+    merge_enriquecimiento_acotado,
+)
+from src.busqueda.entidad_primaria import (
+    entidades_permitidas_para_imagenes,
+    resolver_entidad_primaria,
+)
 from src.busqueda.formateador import formatear_contexto, construir_metadata_autor
+from src.busqueda.intencion import (
+    ROL_GENERAL,
+    ROL_TEMATICO,
+    ROLES_ESTRICTOS,
+    detectar_intencion,
+    detectar_rol,
+)
+from src.busqueda.normalizacion import contiene_mencion, etiqueta_nodo, normalizar_respuesta_listas
 
 try:
     # pyrefly: ignore [missing-import]
@@ -79,28 +97,110 @@ _LUCENE_ESPECIALES = set(r'+-&|!(){}[]^"~*?:\/')
 
 # Pesos RRF por tipo según intención detectada
 _INTENT_WEIGHTS = {
-    "identidad": {"Autor": 1.4, "Obra": 1.0, "Chunk": 0.8, "Critica": 0.9},
-    "obra": {"Obra": 1.4, "Autor": 1.0, "Chunk": 1.0, "Critica": 1.1},
+    "identidad": {"Autor": 1.4, "Obra": 1.0, "Chunk": 0.8, "Critica": 0.9, "Antologia": 0.9},
+    "obra": {"Obra": 1.4, "Antologia": 1.35, "Autor": 1.0, "Chunk": 1.0, "Critica": 1.1},
     "contenido": {"Chunk": 1.5, "DocumentoPDF": 1.2, "Obra": 1.0, "Autor": 0.9},
-    "general": {"Chunk": 1.1, "Autor": 1.0, "Obra": 1.0, "Critica": 1.0},
+    "mito": {"MitoLeyenda": 1.6, "Chunk": 1.0, "Autor": 0.7, "Obra": 0.7},
+    "general": {"Chunk": 1.1, "Autor": 1.0, "Obra": 1.0, "Critica": 1.0, "MitoLeyenda": 1.0, "Antologia": 1.0},
 }
+
+
+def filtrar_resultados_para_fuentes(
+    resultados: List[Dict[str, Any]],
+    *,
+    ficha_ids_permitidos: Optional[set] = None,
+    doc_ids_permitidos: Optional[set] = None,
+    tipos_excluidos: Optional[set] = None,
+    max_n: int = 8,
+) -> List[Dict[str, Any]]:
+    """
+    Acota candidatos de fuentes a la entidad principal y su evidencia.
+    Evita críticas/mitos/autores ajenos que solo aparecieron por RRF.
+    """
+    fids = set(ficha_ids_permitidos or set())
+    docs = set(doc_ids_permitidos or set())
+    excluidos = set(tipos_excluidos or {"Multimedia"})
+    if not fids and not docs:
+        # Sin ancla: devolver solo el primero no excluido (mejor que contaminar)
+        out = [r for r in resultados if r.get("tipo") not in excluidos][:1]
+        return out
+
+    filtrados: List[Dict[str, Any]] = []
+    for r in resultados:
+        tipo = r.get("tipo") or ""
+        if tipo in excluidos:
+            continue
+        nodo = r.get("nodo") or {}
+        if tipo in {"Chunk", "DocumentoPDF"}:
+            doc_id = nodo.get("doc_id")
+            if docs and doc_id and doc_id in docs:
+                filtrados.append(r)
+            continue
+        fid = nodo.get("fichaId")
+        if fid and fid in fids:
+            filtrados.append(r)
+            continue
+    if filtrados:
+        return filtrados[:max_n]
+    # Fallback: primaria ya debería estar en resultados; tomar primer match de tipo literario
+    for r in resultados:
+        if r.get("tipo") not in excluidos and (r.get("nodo") or {}).get("fichaId") in fids:
+            return [r]
+    return [r for r in resultados if r.get("tipo") not in excluidos][:1]
+
+
+def _recolectar_ids_fuentes_permitidos(
+    primaria: Optional[Dict[str, Any]],
+    datos: Dict[str, Any],
+    *,
+    ficha_conectados: Optional[set] = None,
+    ficha_mencionados: Optional[set] = None,
+) -> tuple:
+    """fichaIds y doc_ids ligados a la respuesta acotada."""
+    fids: set = set(ficha_conectados or set()) | set(ficha_mencionados or set())
+    if primaria:
+        if primaria.get("fichaId"):
+            fids.add(primaria["fichaId"])
+        for eid in primaria.get("evidence_ids") or []:
+            if eid:
+                fids.add(eid)
+        autor_rel = primaria.get("autor_relacionado") or {}
+        if autor_rel.get("fichaId"):
+            fids.add(autor_rel["fichaId"])
+
+    for key in ("autor", "obra", "antologia", "mito", "documento"):
+        nodo = datos.get(key)
+        if isinstance(nodo, dict):
+            if nodo.get("fichaId"):
+                fids.add(nodo["fichaId"])
+            if nodo.get("doc_id"):
+                # doc_ids se recogen aparte
+                pass
+
+    for key in ("obras", "antologias", "mitos", "criticas", "revistas", "agrupaciones"):
+        for nodo in datos.get(key) or []:
+            if isinstance(nodo, dict) and nodo.get("fichaId"):
+                fids.add(nodo["fichaId"])
+
+    docs: set = set()
+    if isinstance(datos.get("documento"), dict) and datos["documento"].get("doc_id"):
+        docs.add(datos["documento"]["doc_id"])
+    for ch in datos.get("chunks") or []:
+        if not isinstance(ch, dict):
+            continue
+        doc_id = (
+            ch.get("doc_id")
+            or (ch.get("chunk") or {}).get("doc_id")
+            or (ch.get("documento") or {}).get("doc_id")
+        )
+        if doc_id:
+            docs.add(doc_id)
+    return fids, docs
 
 
 def _escapar_lucene(texto: str) -> str:
     """Escapa caracteres especiales de Lucene en la consulta."""
     return "".join(f"\\{c}" if c in _LUCENE_ESPECIALES else c for c in texto)
-
-
-def detectar_intencion(query: str) -> str:
-    """Heurística ligera: identidad / obra / contenido documental / general."""
-    q = (query or "").lower()
-    if any(w in q for w in ("protagonista", "página", "pagina", "capítulo", "capitulo", "extracto", "cita", "texto del", "en el libro", "pdf")):
-        return "contenido"
-    if any(w in q for w in ("obra", "novela", "poemario", "cuento", "título", "titulo", "publicó", "publico")):
-        return "obra"
-    if any(w in q for w in ("quién es", "quien es", "biografía", "biografia", "nació", "nacio", "autor")):
-        return "identidad"
-    return "general"
 
 
 def _resultado_key(r: Dict[str, Any]) -> str:
@@ -468,17 +568,31 @@ corrientes literarias, revistas, agrupaciones y mitos/leyendas de la región.
 REGLAS:
 - Responde en español, de forma clara y cálida.
 - Usa SOLO el "Contexto recuperado del grafo literario" como fuente de hechos.
+- Si el contexto marca ENTIDAD PRIMARIA de tipo Autor/Obra/Mito/Antología,
+  responde priorizando esa entidad y sus evidencias (autor/compilador solo si aparece ligado a ella).
+- Si el contexto marca modo TEMÁTICO o MULTI (varias obras / evidencias del tema),
+  lista las obras y evidencias relevantes que aparezcan; no te limites a un solo autor
+  salvo que el contexto solo tenga uno. Puedes enumerar títulos con autor cuando conste.
+- No mezcles biografías ni obras de otras personas presentes en el historial.
 - El historial sirve para entender la conversación, NO para atribuir obras a autores.
   No digas que una obra "no es de X" basándote en un autor mencionado antes.
 - Si hay FRAGMENTO(s) de un libro/PDF, úsalos como evidencia primaria (personajes, hechos, citas)
   e indica la página cuando aparezca. Responde la pregunta con esos fragmentos.
-- Si el contexto asocia una obra a un autor (p. ej. Celestino Peraza), usa ese vínculo;
+- Si el contexto asocia una obra/antología a un autor o compilador, usa ese vínculo;
   no lo sustituyas por otro autor del historial.
+- Para mitos/leyendas, usa el texto/descripcion del mito; no inventes un autor ajeno.
 - Solo di que "no tienes información" o "no está en la base de datos" si el contexto
   no tiene fragmentos ni datos relevantes al tema preguntado.
 - Si el contexto tiene datos parciales, preséntalos sin inventar.
 - Menciona nombres completos, fechas y lugares cuando estén en el contexto.
-- No repitas la pregunta del usuario. Sé conciso (2-4 párrafos máximo)."""),
+- No repitas la pregunta del usuario. Sé conciso (2-4 párrafos máximo; en listas temáticas
+  puedes usar viñetas breves).
+- FORMATO Markdown (obligatorio en la UI):
+  - Títulos de obras, antologías y mitos en **negrita** (ej. **Los piratas de la sabana**).
+  - Si enumeras varias obras o ítems, usa una lista con guiones `- ` y UN ítem por línea.
+  - Podés usar cursiva (*texto*) con moderación. No uses HTML.
+- Si usas una lista con viñetas (• o -), CADA ítem debe ir en su propia línea
+  (salto de línea antes de cada viñeta). Nunca escribas varias viñetas en el mismo renglón."""),
             ("human", """Historial de conversación (solo referencia dialogal):
 {historial}
 
@@ -559,11 +673,14 @@ Pregunta del usuario: {query}"""),
                 "respuesta_texto": "No se pudo conectar a la base de datos Neo4j. Verifica que Docker esté corriendo.",
                 "metadata": None,
                 "relatedQuestions": [],
+                "fuentes": [],
+                "imagenes_relacionadas": [],
             }
 
         with self.db.driver.session() as session:
+            rol = detectar_rol(query)
             intent = detectar_intencion(query)
-            print(f"-> Paso 0: Intención detectada: {intent}")
+            print(f"-> Paso 0: Rol={rol} / intención RRF={intent}")
             print("-> Paso 1: Buscando coincidencias exactas (Full-Text)...")
             resultados_ft = self._buscar_fulltext(session, query, limit=5)
             print("-> Paso 2: Generando Embedding y buscando similitudes (Vectorial)...")
@@ -603,46 +720,308 @@ Pregunta del usuario: {query}"""),
                         "¿Qué es el grupo literario Guayana?",
                     ],
                     "fuentes": [],
+                    "imagenes_relacionadas": [],
                 }
 
-            # 3–4. Enriquecer: en preguntas de contenido priorizar chunks del libro
+            # 2c. Resolver entidad principal con evidencia
+            primaria = resolver_entidad_primaria(session, query, unicos, rol=rol)
+            if primaria and primaria.get("confidence", 0) < 0.35 and rol in {
+                "identidad_autor", "atribucion_obra", "obras_de_autor", "mito"
+            }:
+                # Baja confianza: no forzar tarjeta ajena; seguir con contexto mínimo
+                print(f"-> Entidad primaria con baja confianza ({primaria.get('confidence'):.2f})")
+
+            print(
+                f"-> Entidad primaria: {primaria.get('tipo') if primaria else None} "
+                f"fid={primaria.get('fichaId') if primaria else None} "
+                f"conf={primaria.get('confidence') if primaria else None}"
+            )
+
+            # 3–4. Enriquecer: estricto (1 entidad) vs multi (temático/general)
             print("-> Paso 3: Enriqueciendo la información encontrada...")
             enrich_n = max(1, Config.SEARCH_ENRICH_TOP_N)
+            conf_prim = float((primaria or {}).get("confidence") or 0)
+            # Temático/general: varias obras/chunks (comportamiento pre-acotación).
+            # Roles estrictos con confianza alta: una entidad + vecinos conectados.
+            modo_multi = (
+                rol in {ROL_TEMATICO, ROL_GENERAL}
+                or rol not in ROLES_ESTRICTOS
+                or (rol in ROLES_ESTRICTOS and conf_prim < 0.35 and rol != "contenido_documental")
+            )
+            if rol == "contenido_documental":
+                modo_multi = False
+
             datos_enriquecidos: Dict[str, Any] = {}
             chunks_ctx: List[Dict] = []
-            candidatos = unicos[:enrich_n]
-            if intent == "contenido":
-                # Primero chunks; la Obra solo aporta título/autor sin bio completa
-                candidatos = sorted(
-                    unicos[: max(enrich_n + 3, 6)],
-                    key=lambda r: 0 if r["tipo"] == "Chunk" else (1 if r["tipo"] == "Obra" else 2),
-                )[:enrich_n]
+            ficha_conectados: set = set()
+            ficha_mencionados: set = set()
 
-            for cand in candidatos:
-                if intent == "contenido" and cand["tipo"] == "Obra":
-                    from src.busqueda.enriquecimiento import enriquecer_obra
-                    parcial = enriquecer_obra(session, cand["nodo"])
+            if modo_multi:
+                print(f"-> Modo multi-entidad (rol={rol}): enriquecer top obras/chunks")
+                enrich_multi = max(enrich_n + 3, 6) if rol == ROL_TEMATICO else max(enrich_n, 4)
+                datos_enriquecidos = {
+                    "modo_tematico": rol == ROL_TEMATICO,
+                    "modo_multi": True,
+                    "obras": [],
+                    "antologias": [],
+                    "mitos": [],
+                    "chunks": [],
+                }
+                tipo_prio = {"Chunk": 0, "Obra": 1, "Antologia": 2, "MitoLeyenda": 3, "Autor": 4}
+                candidatos = sorted(
+                    unicos[: max(enrich_multi + 2, 8)],
+                    key=lambda r: (
+                        tipo_prio.get(r.get("tipo") or "", 9),
+                        -float(r.get("score") or 0),
+                    ),
+                )[:enrich_multi]
+
+                obras_acc: List[Dict] = []
+                autores_vistos: set = set()
+                for cand in candidatos:
+                    tipo_c = cand.get("tipo") or ""
+                    nodo = cand.get("nodo") or {}
+                    fid = nodo.get("fichaId")
+                    if tipo_c == "Chunk":
+                        enc = self._enriquecer_chunk(session, nodo)
+                        chunks_ctx.append(enc)
+                        ent = enc.get("entidad")
+                        if ent and ent.get("fichaId"):
+                            if not any(o.get("fichaId") == ent["fichaId"] for o in obras_acc):
+                                try:
+                                    lab = session.run(
+                                        "MATCH (n {fichaId: $fid}) RETURN labels(n) AS labels LIMIT 1",
+                                        fid=ent["fichaId"],
+                                    ).single()
+                                    labels = list(lab["labels"]) if lab else []
+                                except Exception:
+                                    labels = []
+                                if "Obra" in labels:
+                                    obra_n = (
+                                        ent
+                                        if ent.get("titulo")
+                                        else (enriquecer_obra(session, ent).get("obra") or ent)
+                                    )
+                                    obras_acc.append(obra_n)
+                                    ficha_conectados.add(ent["fichaId"])
+                        continue
+                    if tipo_c == "Obra":
+                        parcial = enriquecer_obra(session, nodo)
+                        obra_n = dict(parcial.get("obra") or nodo)
+                        if parcial.get("autor"):
+                            a = parcial["autor"]
+                            obra_n["autor_nombre"] = (
+                                a.get("nombre_completo")
+                                or f"{a.get('nombres', '')} {a.get('apellidos', '')}".strip()
+                            )
+                        if obra_n.get("fichaId") and not any(
+                            o.get("fichaId") == obra_n["fichaId"] for o in obras_acc
+                        ):
+                            obras_acc.append(obra_n)
+                            ficha_conectados.add(obra_n["fichaId"])
+                        if parcial.get("autor") and parcial["autor"].get("fichaId"):
+                            afid = parcial["autor"]["fichaId"]
+                            if afid not in autores_vistos:
+                                autores_vistos.add(afid)
+                                # En temático no fijar un autor global (sesga la lista)
+                                if rol != ROL_TEMATICO and not datos_enriquecidos.get("autor"):
+                                    datos_enriquecidos["autor"] = parcial["autor"]
+                                    datos_enriquecidos["relacion_autor"] = parcial.get(
+                                        "relacion_autor"
+                                    )
+                                ficha_conectados.add(afid)
+                        continue
+                    if tipo_c == "Antologia":
+                        parcial = enriquecer_antologia(session, nodo)
+                        an = parcial.get("antologia") or nodo
+                        if an.get("fichaId") and not any(
+                            x.get("fichaId") == an["fichaId"]
+                            for x in datos_enriquecidos["antologias"]
+                        ):
+                            datos_enriquecidos["antologias"].append(an)
+                            ficha_conectados.add(an["fichaId"])
+                        continue
+                    if tipo_c == "MitoLeyenda":
+                        parcial = enriquecer_mito(session, nodo)
+                        m = parcial.get("mito") or nodo
+                        if m.get("fichaId") and not any(
+                            x.get("fichaId") == m["fichaId"] for x in datos_enriquecidos["mitos"]
+                        ):
+                            datos_enriquecidos["mitos"].append(m)
+                            ficha_conectados.add(m["fichaId"])
+                        continue
+                    if tipo_c == "Autor" and fid:
+                        parcial = enriquecer_autor(session, nodo)
+                        for o in (parcial.get("obras") or [])[:4]:
+                            if o.get("fichaId") and not any(
+                                x.get("fichaId") == o["fichaId"] for x in obras_acc
+                            ):
+                                obras_acc.append(o)
+                                ficha_conectados.add(o["fichaId"])
+                        ficha_conectados.add(fid)
+
+                datos_enriquecidos["obras"] = obras_acc[:8]
+                datos_enriquecidos.pop("obra", None)
+                datos_enriquecidos["entidad_primaria_tipo"] = (
+                    "Tematico" if rol == ROL_TEMATICO else "Multi"
+                )
+                datos_enriquecidos["entidad_primaria_etiqueta"] = (
+                    "varias obras / evidencias del tema"
+                    if rol == ROL_TEMATICO
+                    else "varias entidades relacionadas"
+                )
+            elif primaria and primaria.get("tipo") not in {
+                None,
+                "Chunk",
+                "DocumentoPDF",
+                "Multimedia",
+            }:
+                datos_enriquecidos = self._enriquecer_por_tipo(
+                    session, primaria["tipo"], primaria["nodo"]
+                )
+                if primaria.get("autor_relacionado"):
+                    datos_enriquecidos["autor"] = primaria["autor_relacionado"]
+                    if primaria["tipo"] in {"Obra", "Antologia"}:
+                        datos_enriquecidos["autor_probado"] = True
+                        if not datos_enriquecidos.get("relacion_autor"):
+                            datos_enriquecidos["relacion_autor"] = (
+                                "COMPILO"
+                                if primaria["tipo"] == "Antologia"
+                                else "ESCRIBIO"
+                            )
+                datos_enriquecidos["entidad_primaria_tipo"] = primaria["tipo"]
+                datos_enriquecidos["entidad_primaria_etiqueta"] = etiqueta_nodo(
+                    primaria["tipo"], primaria.get("nodo") or {}
+                )
+            elif primaria and primaria.get("tipo") == "Chunk":
+                enc = self._enriquecer_chunk(session, primaria["nodo"])
+                chunks_ctx.append(enc)
+                datos_enriquecidos = {"chunks": [enc], "documento": enc.get("documento")}
+                if enc.get("entidad"):
+                    entidad = enc["entidad"]
+                    labels = []
+                    try:
+                        lab = session.run(
+                            "MATCH (n {fichaId: $fid}) RETURN labels(n) AS labels LIMIT 1",
+                            fid=entidad.get("fichaId"),
+                        ).single()
+                        labels = list(lab["labels"]) if lab else []
+                    except Exception:
+                        labels = []
+                    for label in ("Obra", "Autor", "MitoLeyenda", "Antologia", "Revista"):
+                        if label in labels:
+                            base = self._enriquecer_por_tipo(session, label, entidad)
+                            base["chunks"] = [enc]
+                            base["entidad_primaria_tipo"] = label
+                            base["entidad_primaria_etiqueta"] = etiqueta_nodo(label, entidad)
+                            datos_enriquecidos = base
+                            primaria = {
+                                **primaria,
+                                "tipo": label,
+                                "nodo": entidad,
+                                "fichaId": entidad.get("fichaId"),
+                            }
+                            break
                 else:
-                    parcial = self._enriquecer_por_tipo(session, cand["tipo"], cand["nodo"])
-                if not datos_enriquecidos:
-                    datos_enriquecidos = parcial
-                else:
-                    for key in ("chunks", "obras", "criticas", "agrupaciones", "mitos", "multimedia"):
-                        if key in parcial:
-                            datos_enriquecidos.setdefault(key, [])
-                            if isinstance(parcial[key], list):
-                                datos_enriquecidos[key].extend(parcial[key])
-                    if parcial.get("obra") and not datos_enriquecidos.get("obra"):
-                        datos_enriquecidos["obra"] = parcial["obra"]
-                    if parcial.get("autor") and not datos_enriquecidos.get("autor"):
-                        datos_enriquecidos["autor"] = parcial["autor"]
-                if cand["tipo"] == "Chunk":
-                    chunks_ctx.append(self._enriquecer_chunk(session, cand["nodo"]))
+                    datos_enriquecidos["entidad_primaria_tipo"] = "Chunk"
+            else:
+                top = unicos[0]
+                datos_enriquecidos = self._enriquecer_por_tipo(
+                    session, top["tipo"], top["nodo"]
+                )
+                datos_enriquecidos["entidad_primaria_tipo"] = top["tipo"]
+                datos_enriquecidos["entidad_primaria_etiqueta"] = etiqueta_nodo(
+                    top["tipo"], top.get("nodo") or {}
+                )
+
+            if primaria:
+                ficha_conectados |= set(primaria.get("evidence_ids") or [])
+            if datos_enriquecidos.get("autor") and datos_enriquecidos["autor"].get("fichaId"):
+                ficha_conectados.add(datos_enriquecidos["autor"]["fichaId"])
+            if datos_enriquecidos.get("obra") and datos_enriquecidos["obra"].get("fichaId"):
+                ficha_conectados.add(datos_enriquecidos["obra"]["fichaId"])
+            for o in datos_enriquecidos.get("obras") or []:
+                if o.get("fichaId"):
+                    ficha_conectados.add(o["fichaId"])
+            for an in datos_enriquecidos.get("antologias") or []:
+                if an.get("fichaId"):
+                    ficha_conectados.add(an["fichaId"])
+            for m in datos_enriquecidos.get("mitos") or []:
+                if m.get("fichaId"):
+                    ficha_conectados.add(m["fichaId"])
+
+            for r in unicos[: enrich_n + 3]:
+                nodo = r.get("nodo") or {}
+                tipo = r.get("tipo") or ""
+                etiq = etiqueta_nodo(tipo, nodo)
+                fid = nodo.get("fichaId")
+                if fid and etiq and contiene_mencion(query, etiq, min_token_overlap=0.5):
+                    ficha_mencionados.add(fid)
+
+            if not modo_multi:
+                secundarios: List[Dict[str, Any]] = []
+                candidatos = unicos[:enrich_n]
+                if intent == "contenido":
+                    candidatos = sorted(
+                        unicos[: max(enrich_n + 3, 6)],
+                        key=lambda r: (
+                            0
+                            if r["tipo"] == "Chunk"
+                            else (1 if r["tipo"] == "Obra" else 2)
+                        ),
+                    )[:enrich_n]
+
+                primaria_fid = (primaria or {}).get("fichaId")
+                for cand in candidatos:
+                    nodo = cand.get("nodo") or {}
+                    fid = nodo.get("fichaId") or nodo.get("chunk_id")
+                    if primaria_fid and fid == primaria_fid:
+                        continue
+                    if cand["tipo"] == "Chunk":
+                        enc = self._enriquecer_chunk(session, cand["nodo"])
+                        chunks_ctx.append(enc)
+                        continue
+                    if intent == "contenido" and cand["tipo"] == "Obra":
+                        parcial = enriquecer_obra(session, cand["nodo"])
+                    else:
+                        if fid and fid not in ficha_conectados and fid not in ficha_mencionados:
+                            continue
+                        parcial = self._enriquecer_por_tipo(
+                            session, cand["tipo"], cand["nodo"]
+                        )
+                    secundarios.append(parcial)
+
+                if secundarios:
+                    datos_enriquecidos = merge_enriquecimiento_acotado(
+                        datos_enriquecidos,
+                        secundarios,
+                        ficha_ids_mencionados=ficha_mencionados,
+                        ficha_ids_conectados=ficha_conectados,
+                    )
 
             extras = [r for r in unicos if r["tipo"] == "Chunk"]
+            # En modo multi/temático no acotar chunks a un solo libro
+            docs_ancla: set = set()
+            if not modo_multi:
+                docs_ancla = set(docs or [])
+                if datos_enriquecidos.get("obra") and datos_enriquecidos["obra"].get("fichaId"):
+                    try:
+                        for row in session.run(
+                            """
+                            MATCH (d:DocumentoPDF)-[:REFERENCIA_A]->(o:Obra {fichaId: $fid})
+                            RETURN d.doc_id AS doc_id
+                            """,
+                            fid=datos_enriquecidos["obra"]["fichaId"],
+                        ):
+                            if row["doc_id"]:
+                                docs_ancla.add(row["doc_id"])
+                    except Exception:
+                        pass
             for r in extras:
+                if docs_ancla:
+                    if (r.get("nodo") or {}).get("doc_id") not in docs_ancla:
+                        continue
                 enc = self._enriquecer_chunk(session, r["nodo"])
-                # dedupe por chunk_id
                 cid = (enc.get("chunk") or {}).get("chunk_id") or enc.get("texto", "")[:40]
                 if not any(
                     ((x.get("chunk") or {}).get("chunk_id") == cid) or (x is enc)
@@ -650,25 +1029,92 @@ Pregunta del usuario: {query}"""),
                 ):
                     chunks_ctx.append(enc)
             if chunks_ctx:
-                datos_enriquecidos["chunks"] = chunks_ctx[:6]
+                lim_chunks = 8 if modo_multi else 6
+                datos_enriquecidos["chunks"] = chunks_ctx[:lim_chunks]
 
-            # Evitar tarjeta de autor ajeno en preguntas sobre el libro
+            # Metadata: no tarjeta de un solo autor en preguntas temáticas/listas
             metadata = None
-            if intent != "contenido":
+            conf = (primaria or {}).get("confidence") or 0
+            if datos_enriquecidos.get("modo_tematico") or datos_enriquecidos.get("modo_multi"):
+                metadata = None
+            elif (primaria or {}).get("tipo") == "MitoLeyenda":
+                metadata = None
+            elif intent == "contenido" and chunks_ctx and not datos_enriquecidos.get("autor_probado"):
+                if datos_enriquecidos.get("autor") and datos_enriquecidos.get("obra"):
+                    metadata = construir_metadata_autor(datos_enriquecidos)
+            elif conf >= 0.35 or datos_enriquecidos.get("autor_probado"):
                 metadata = construir_metadata_autor(datos_enriquecidos)
-            elif datos_enriquecidos.get("autor") and not chunks_ctx:
+            elif datos_enriquecidos.get("autor") and (primaria or {}).get("tipo") == "Autor":
                 metadata = construir_metadata_autor(datos_enriquecidos)
 
             # 5. Formatear contexto y sintetizar respuesta
             contexto = formatear_contexto(datos_enriquecidos)
             print("-> Paso 4: Redactando respuesta con Inteligencia Artificial (por favor espera)...")
-            # Historial contaminaba atribuciones (p. ej. Jean Aristeguieta vs Peraza)
-            hist_para_llm = None if (intent == "contenido" and chunks_ctx) else history
+            # Historial: conservar en temático/general; anular en roles de atribución/identidad
+            hist_para_llm = history
+            if intent in {"contenido", "mito"} or rol in {
+                "atribucion_obra",
+                "obras_de_autor",
+                "mito",
+                "identidad_autor",
+                "contenido_documental",
+            }:
+                hist_para_llm = None
             respuesta_texto = self._sintetizar_respuesta(query, contexto, hist_para_llm)
+            respuesta_texto = normalizar_respuesta_listas(respuesta_texto)
 
-            # 6. Generar preguntas relacionadas y fuentes citables
+            # 6. Generar preguntas relacionadas, fuentes e imágenes
             preguntas = self._generar_preguntas_relacionadas(datos_enriquecidos)
-            fuentes = self._construir_fuentes(unicos[:8])
+            fids_fuentes, docs_fuentes = _recolectar_ids_fuentes_permitidos(
+                None if modo_multi else primaria,
+                datos_enriquecidos,
+                ficha_conectados=ficha_conectados,
+                ficha_mencionados=ficha_mencionados,
+            )
+            docs_fuentes |= docs_ancla
+            # Temático: si aún no hay fids, usar top resultados literarios
+            if modo_multi and not fids_fuentes:
+                for r in unicos[:8]:
+                    n = r.get("nodo") or {}
+                    if n.get("fichaId") and r.get("tipo") in {
+                        "Obra",
+                        "Autor",
+                        "Antologia",
+                        "MitoLeyenda",
+                    }:
+                        fids_fuentes.add(n["fichaId"])
+            resultados_fuentes = filtrar_resultados_para_fuentes(
+                unicos,
+                ficha_ids_permitidos=fids_fuentes if fids_fuentes else None,
+                doc_ids_permitidos=docs_fuentes if docs_fuentes else None,
+                max_n=8,
+            )
+            fuentes = self._construir_fuentes(resultados_fuentes)
+
+            from src.busqueda.imagenes_relacionadas import recolectar_imagenes_relacionadas
+
+            if modo_multi:
+                # Permitir imágenes de todas las obras/mitos enriquecidos
+                permitidas = []
+                for o in datos_enriquecidos.get("obras") or []:
+                    permitidas.append(("Obra", o))
+                for an in datos_enriquecidos.get("antologias") or []:
+                    permitidas.append(("Antologia", an))
+                for m in datos_enriquecidos.get("mitos") or []:
+                    permitidas.append(("MitoLeyenda", m))
+                if datos_enriquecidos.get("autor"):
+                    permitidas.append(("Autor", datos_enriquecidos["autor"]))
+                if not permitidas:
+                    permitidas = None
+            elif primaria:
+                permitidas = entidades_permitidas_para_imagenes(primaria, datos_enriquecidos)
+            else:
+                permitidas = None
+            imagenes_relacionadas = recolectar_imagenes_relacionadas(
+                session,
+                datos_enriquecidos,
+                entidades_permitidas=permitidas,
+            )
 
             print("-> Paso 5: ¡Proceso finalizado! Enviando resultados al cliente.")
 
@@ -677,8 +1123,15 @@ Pregunta del usuario: {query}"""),
                 "metadata": metadata,
                 "relatedQuestions": preguntas,
                 "fuentes": fuentes,
+                "imagenes_relacionadas": imagenes_relacionadas,
                 "ranking_debug": {
                     "intent": intent,
+                    "rol": rol,
+                    "entidad_primaria": {
+                        "tipo": (primaria or {}).get("tipo"),
+                        "fichaId": (primaria or {}).get("fichaId"),
+                        "confidence": (primaria or {}).get("confidence"),
+                    },
                     "n_fulltext": len(resultados_ft),
                     "n_vectorial": len(resultados_vec),
                     "n_fused": len(unicos),
@@ -848,8 +1301,36 @@ Pregunta del usuario: {query}"""),
         elif tipo == "Obra":
             datos_obra = enriquecer_obra(session, nodo)
             if datos_obra.get("autor"):
-                return enriquecer_autor(session, datos_obra["autor"])
-            return {"obra": nodo, "obras": [nodo]}
+                base = enriquecer_autor(session, datos_obra["autor"])
+                # Conservar obra + multimedia de la obra (no descartar al enriquecer autor)
+                base["obra"] = datos_obra.get("obra") or nodo
+                base["relacion_autor"] = datos_obra.get("relacion_autor")
+                base["autor_probado"] = True
+                # Para atribución: no volcar bibliografía completa si no es pregunta de obras
+                obras = list(base.get("obras") or [])
+                if not any(o.get("fichaId") == nodo.get("fichaId") for o in obras):
+                    obras.insert(0, nodo)
+                base["obras"] = obras
+                media = list(base.get("multimedia") or [])
+                for m in datos_obra.get("multimedia") or []:
+                    mid = m.get("fichaId") or m.get("enlace")
+                    if mid and not any(
+                        (x.get("fichaId") or x.get("enlace")) == mid for x in media
+                    ):
+                        media.append(m)
+                # Preferir multimedia de la obra; limitar multimedia del autor a retratos
+                base["multimedia"] = list(datos_obra.get("multimedia") or []) + [
+                    m for m in media
+                    if (m.get("tipo") or "").lower() == "imagen"
+                    and m not in (datos_obra.get("multimedia") or [])
+                ][:2]
+                return base
+            return {
+                "obra": nodo,
+                "obras": [nodo],
+                "multimedia": datos_obra.get("multimedia") or [],
+                "relacion_autor": datos_obra.get("relacion_autor"),
+            }
 
         elif tipo == "Critica":
             return self._enriquecer_desde_critica(session, nodo)
@@ -858,7 +1339,13 @@ Pregunta del usuario: {query}"""),
             return {"agrupaciones": [nodo]}
 
         elif tipo == "MitoLeyenda":
-            return {"mitos": [nodo]}
+            return enriquecer_mito(session, nodo)
+
+        elif tipo == "Revista":
+            return {"revistas": [nodo]}
+
+        elif tipo == "Antologia":
+            return enriquecer_antologia(session, nodo)
 
         elif tipo == "Multimedia":
             return self._enriquecer_desde_multimedia(session, nodo)
@@ -911,20 +1398,39 @@ Pregunta del usuario: {query}"""),
         return {"criticas": [nodo_critica]}
 
     def _enriquecer_desde_multimedia(self, session, nodo_multimedia: dict) -> dict:
-        """Busca el autor u obra relacionado al nodo multimedia y enriquece desde ahí."""
+        """Busca la entidad relacionada al nodo multimedia y enriquece desde ahí."""
         try:
             records = session.run(
                 """
-                MATCH (m:Multimedia {fichaId: $fichaId})-[:ASOCIADA_A]->(a:Autor)
-                RETURN a LIMIT 1
+                MATCH (m:Multimedia {fichaId: $fichaId})-[:ASOCIADA_A]->(e)
+                RETURN e, labels(e) AS labels
+                LIMIT 1
                 """,
                 fichaId=nodo_multimedia.get("fichaId"),
             )
             record = records.single()
-            if record:
-                autor_nodo = dict(record["a"])
-                autor_nodo.pop("embedding", None)
-                return enriquecer_autor(session, autor_nodo)
+            if record and record["e"]:
+                entidad = dict(record["e"])
+                entidad.pop("embedding", None)
+                labels = list(record["labels"] or [])
+                for label in (
+                    "Autor",
+                    "Obra",
+                    "Revista",
+                    "Antologia",
+                    "MitoLeyenda",
+                ):
+                    if label in labels:
+                        base = self._enriquecer_por_tipo(session, label, entidad)
+                        # Asegurar que la multimedia que disparó la búsqueda esté presente
+                        media = list(base.get("multimedia") or [])
+                        mid = nodo_multimedia.get("fichaId") or nodo_multimedia.get("enlace")
+                        if mid and not any(
+                            (x.get("fichaId") or x.get("enlace")) == mid for x in media
+                        ):
+                            media.insert(0, nodo_multimedia)
+                        base["multimedia"] = media
+                        return base
         except Exception as e:
             logger.warning("Error al enriquecer desde multimedia: %s", e)
 

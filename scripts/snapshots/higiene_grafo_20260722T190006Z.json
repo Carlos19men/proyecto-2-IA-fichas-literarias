@@ -1,0 +1,515 @@
+{
+  "mode": "apply",
+  "snapshot_before": {
+    "ts": "2026-07-22T19:00:06.491550+00:00",
+    "autores": [
+      {
+        "fichaId": "AUTOR_CELESTINO_PERAZA_8AAD3D58",
+        "nombre": "Celestino Peraza",
+        "n_obras": 3,
+        "n_compilo": 0,
+        "n_media": 0,
+        "completitud": 9305
+      },
+      {
+        "fichaId": "AUTOR_JEAN_ARISTEGUIETA_40B07CD3",
+        "nombre": "Jean Aristeguieta",
+        "n_obras": 2,
+        "n_compilo": 0,
+        "n_media": 0,
+        "completitud": 275
+      },
+      {
+        "fichaId": "AUTOR_OSCAR_PIRRONGELLISEI_6DA29F1B",
+        "nombre": "Oscar Pirrongelli Seijas",
+        "n_obras": 1,
+        "n_compilo": 0,
+        "n_media": 2,
+        "completitud": 1976
+      },
+      {
+        "fichaId": "AUTOR_PRO31_GUAYANA_1CA73F05",
+        "nombre": "Pro31 Guayana",
+        "n_obras": 2,
+        "n_compilo": 0,
+        "n_media": 1,
+        "completitud": 226
+      },
+      {
+        "fichaId": "AUTOR_RAMÓNISIDRO_MONTESCO_11CE88A8",
+        "nombre": "Ramón Isidro Montes Cornieles",
+        "n_obras": 0,
+        "n_compilo": 0,
+        "n_media": 6,
+        "completitud": 5388
+      },
+      {
+        "fichaId": "AUTOR_63AB9E6A",
+        "nombre": "Teresa Coraspe",
+        "n_obras": 0,
+        "n_compilo": 0,
+        "n_media": 0,
+        "completitud": 102
+      },
+      {
+        "fichaId": "AUTOR_TERESA_CORASPE_C9EC9D7C",
+        "nombre": "Teresa Coraspe",
+        "n_obras": 0,
+        "n_compilo": 0,
+        "n_media": 9,
+        "completitud": 1943
+      }
+    ],
+    "obras": [
+      {
+        "fichaId": "OBRA_ANTOLOGÍADELAANTIGUA_0A65D267",
+        "titulo": "Antología de la antigua y la actual poesía guayanesa",
+        "autores_escribio": [
+          "AUTOR_OSCAR_PIRRONGELLISEI_6DA29F1B"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_39210A1A",
+        "titulo": "Canto al Orinoco",
+        "autores_escribio": [
+          "AUTOR_JEAN_ARISTEGUIETA_40B07CD3"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_CICAPRA_A79D244E",
+        "titulo": "Cicapra",
+        "autores_escribio": [
+          "AUTOR_CELESTINO_PERAZA_8AAD3D58"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_9529FFFB",
+        "titulo": "Gemas de Guayana",
+        "autores_escribio": [
+          "AUTOR_JEAN_ARISTEGUIETA_40B07CD3"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_316AE096",
+        "titulo": "La casa sin puertas",
+        "autores_escribio": [],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_72B7CD6F",
+        "titulo": "Las fieras se dan golpes de pecho",
+        "autores_escribio": [],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_LEYENDASDELCARONÍ_210F9594",
+        "titulo": "Leyendas del Caroní",
+        "autores_escribio": [
+          "AUTOR_CELESTINO_PERAZA_8AAD3D58"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_LOSPIRATASDELASABANA_B77EEAB2",
+        "titulo": "Los piratas de la sabana",
+        "autores_escribio": [
+          "AUTOR_CELESTINO_PERAZA_8AAD3D58"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_PRO31VALIDACIONGUAYA_E6E1E97B",
+        "titulo": "Pro31 Validacion Guayana",
+        "autores_escribio": [
+          "AUTOR_PRO31_GUAYANA_1CA73F05"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_VERSOSDELCARONI_739DFACB",
+        "titulo": "Versos del Caroni",
+        "autores_escribio": [
+          "AUTOR_PRO31_GUAYANA_1CA73F05"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_49CD6609",
+        "titulo": "Vuelvo con mis huesos",
+        "autores_escribio": [],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_4FEA709E",
+        "titulo": "Vértice del círculo",
+        "autores_escribio": [],
+        "autores_compilo": []
+      }
+    ],
+    "antologias": [],
+    "mitos": [
+      {
+        "fichaId": "MITO_E9B1DE63",
+        "titulo": "La Serpiente de Siete Cabezas",
+        "n_media": 1
+      },
+      {
+        "fichaId": "MITO_CB80B418",
+        "titulo": "La casa sin puertas",
+        "n_media": 1
+      },
+      {
+        "fichaId": "MITO_432E477F",
+        "titulo": "Las fieras se dan golpes de pecho",
+        "n_media": 1
+      },
+      {
+        "fichaId": "MITO_209D5B45",
+        "titulo": "Vuelvo con mis huesos",
+        "n_media": 1
+      },
+      {
+        "fichaId": "MITO_2B98D02D",
+        "titulo": "Vértice del círculo",
+        "n_media": 1
+      }
+    ],
+    "media_multi_destino": [
+      {
+        "fichaId": "MEDIA_03836A29",
+        "nombre": null,
+        "media_id": null,
+        "destinos": [
+          "MitoLeyenda:MITO_CB80B418",
+          "MitoLeyenda:MITO_2B98D02D",
+          "MitoLeyenda:MITO_209D5B45",
+          "MitoLeyenda:MITO_432E477F"
+        ]
+      }
+    ],
+    "portadas_en_autor": [
+      {
+        "media_ficha": "MEDIA_IMG_0a3f8335444df4e170c658a7debb26fc781e9ea7b8c289c04445850740142890",
+        "media_nombre": "Ensayos poéticos y literarios, Montes, portada.jpg",
+        "autor_id": "AUTOR_RAMÓNISIDRO_MONTESCO_11CE88A8",
+        "autor_nombre": "Ramón Isidro Montes Cornieles",
+        "obras": [
+          {
+            "fid": null,
+            "titulo": null
+          }
+        ]
+      },
+      {
+        "media_ficha": "MEDIA_IMG_b380e308e1223f0dbd9c307d54004f96d6ca7f0daa17fd3f6f9cda621f251735",
+        "media_nombre": "Tanta nada para tanto infierno, Coraspe, portada.jpg",
+        "autor_id": "AUTOR_TERESA_CORASPE_C9EC9D7C",
+        "autor_nombre": "Teresa Coraspe",
+        "obras": [
+          {
+            "fid": null,
+            "titulo": null
+          }
+        ]
+      },
+      {
+        "media_ficha": "MEDIA_IMG_6e89bbb2d00413cbf96ced49122eda0ac544ffdb9d3922301cead34e07b0a389",
+        "media_nombre": "Este silencio, siempre, Coraspe, portada.jpg",
+        "autor_id": "AUTOR_TERESA_CORASPE_C9EC9D7C",
+        "autor_nombre": "Teresa Coraspe",
+        "obras": [
+          {
+            "fid": null,
+            "titulo": null
+          }
+        ]
+      }
+    ]
+  },
+  "plan": [
+    {
+      "accion": "merge_autor_duplicado",
+      "canonico": "AUTOR_TERESA_CORASPE_C9EC9D7C",
+      "canonico_nombre": "Teresa Coraspe",
+      "duplicado": "AUTOR_63AB9E6A",
+      "duplicado_nombre": "Teresa Coraspe"
+    },
+    {
+      "accion": "asegurar_compilo_antologia_obra",
+      "obra_id": "OBRA_ANTOLOGÍADELAANTIGUA_0A65D267",
+      "titulo": "Antología de la antigua y la actual poesía guayanesa",
+      "escribio": [
+        "AUTOR_OSCAR_PIRRONGELLISEI_6DA29F1B"
+      ],
+      "compilo": [],
+      "antologia_ids": [],
+      "autores_campo": []
+    },
+    {
+      "accion": "mover_portada_autor_a_obra",
+      "media_ficha": "MEDIA_IMG_0a3f8335444df4e170c658a7debb26fc781e9ea7b8c289c04445850740142890",
+      "media_nombre": "Ensayos poéticos y literarios, Montes, portada.jpg",
+      "desde_autor": "AUTOR_RAMÓNISIDRO_MONTESCO_11CE88A8",
+      "hacia_obra": "OBRA_ENSAYOSPOÉTICOSYLITERARI_FCFD2EE6"
+    },
+    {
+      "accion": "mover_portada_autor_a_obra",
+      "media_ficha": "MEDIA_IMG_b380e308e1223f0dbd9c307d54004f96d6ca7f0daa17fd3f6f9cda621f251735",
+      "media_nombre": "Tanta nada para tanto infierno, Coraspe, portada.jpg",
+      "desde_autor": "AUTOR_TERESA_CORASPE_C9EC9D7C",
+      "hacia_obra": "OBRA_TANTANADAPARATANTOINFIER_FDE54443"
+    },
+    {
+      "accion": "mover_portada_autor_a_obra",
+      "media_ficha": "MEDIA_IMG_6e89bbb2d00413cbf96ced49122eda0ac544ffdb9d3922301cead34e07b0a389",
+      "media_nombre": "Este silencio, siempre, Coraspe, portada.jpg",
+      "desde_autor": "AUTOR_TERESA_CORASPE_C9EC9D7C",
+      "hacia_obra": "OBRA_ESTESILENCIO_6F1BCC5C"
+    }
+  ],
+  "resultados": [
+    {
+      "tiene_obras_a_escribio": 6
+    },
+    {
+      "mitos_obra_eliminados": 4
+    },
+    {
+      "rels_quitadas": 1
+    },
+    {
+      "accion": "obra_desde_portada",
+      "obra_id": "OBRA_ENSAYOSPOÉTICOSYLITERARI_FCFD2EE6",
+      "created": true,
+      "titulo": "Ensayos poéticos y literarios"
+    },
+    {
+      "accion": "obra_desde_portada",
+      "obra_id": "OBRA_TANTANADAPARATANTOINFIER_FDE54443",
+      "created": true,
+      "titulo": "Tanta nada para tanto infierno"
+    },
+    {
+      "accion": "obra_desde_portada",
+      "obra_id": "OBRA_ESTESILENCIO_6F1BCC5C",
+      "created": true,
+      "titulo": "Este silencio"
+    },
+    {
+      "merged": "AUTOR_63AB9E6A",
+      "into": "AUTOR_TERESA_CORASPE_C9EC9D7C",
+      "done": 4
+    },
+    {
+      "obra_id": "OBRA_ANTOLOGÍADELAANTIGUA_0A65D267",
+      "compilador_id": "AUTOR_OSCAR_PIRRONGELLISEI_6DA29F1B",
+      "compilador_nombre": "Oscar Pirrongelli Seijas"
+    },
+    {
+      "moved": "MEDIA_IMG_0a3f8335444df4e170c658a7debb26fc781e9ea7b8c289c04445850740142890",
+      "to": "OBRA_ENSAYOSPOÉTICOSYLITERARI_FCFD2EE6"
+    },
+    {
+      "moved": "MEDIA_IMG_b380e308e1223f0dbd9c307d54004f96d6ca7f0daa17fd3f6f9cda621f251735",
+      "to": "OBRA_TANTANADAPARATANTOINFIER_FDE54443"
+    },
+    {
+      "moved": "MEDIA_IMG_6e89bbb2d00413cbf96ced49122eda0ac544ffdb9d3922301cead34e07b0a389",
+      "to": "OBRA_ESTESILENCIO_6F1BCC5C"
+    },
+    {
+      "tiene_obras_a_escribio": 0
+    }
+  ],
+  "snapshot_after": {
+    "ts": "2026-07-22T19:00:08.227311+00:00",
+    "autores": [
+      {
+        "fichaId": "AUTOR_CELESTINO_PERAZA_8AAD3D58",
+        "nombre": "Celestino Peraza",
+        "n_obras": 3,
+        "n_compilo": 0,
+        "n_media": 0,
+        "completitud": 9305
+      },
+      {
+        "fichaId": "AUTOR_JEAN_ARISTEGUIETA_40B07CD3",
+        "nombre": "Jean Aristeguieta",
+        "n_obras": 2,
+        "n_compilo": 0,
+        "n_media": 0,
+        "completitud": 275
+      },
+      {
+        "fichaId": "AUTOR_OSCAR_PIRRONGELLISEI_6DA29F1B",
+        "nombre": "Oscar Pirrongelli Seijas",
+        "n_obras": 1,
+        "n_compilo": 1,
+        "n_media": 2,
+        "completitud": 1976
+      },
+      {
+        "fichaId": "AUTOR_PRO31_GUAYANA_1CA73F05",
+        "nombre": "Pro31 Guayana",
+        "n_obras": 2,
+        "n_compilo": 0,
+        "n_media": 1,
+        "completitud": 226
+      },
+      {
+        "fichaId": "AUTOR_RAMÓNISIDRO_MONTESCO_11CE88A8",
+        "nombre": "Ramón Isidro Montes Cornieles",
+        "n_obras": 1,
+        "n_compilo": 0,
+        "n_media": 5,
+        "completitud": 5388
+      },
+      {
+        "fichaId": "AUTOR_TERESA_CORASPE_C9EC9D7C",
+        "nombre": "Teresa Coraspe",
+        "n_obras": 6,
+        "n_compilo": 0,
+        "n_media": 7,
+        "completitud": 1943
+      }
+    ],
+    "obras": [
+      {
+        "fichaId": "OBRA_ANTOLOGÍADELAANTIGUA_0A65D267",
+        "titulo": "Antología de la antigua y la actual poesía guayanesa",
+        "autores_escribio": [
+          "AUTOR_OSCAR_PIRRONGELLISEI_6DA29F1B"
+        ],
+        "autores_compilo": [
+          "AUTOR_OSCAR_PIRRONGELLISEI_6DA29F1B"
+        ]
+      },
+      {
+        "fichaId": "OBRA_39210A1A",
+        "titulo": "Canto al Orinoco",
+        "autores_escribio": [
+          "AUTOR_JEAN_ARISTEGUIETA_40B07CD3"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_CICAPRA_A79D244E",
+        "titulo": "Cicapra",
+        "autores_escribio": [
+          "AUTOR_CELESTINO_PERAZA_8AAD3D58"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_ENSAYOSPOÉTICOSYLITERARI_FCFD2EE6",
+        "titulo": "Ensayos poéticos y literarios",
+        "autores_escribio": [
+          "AUTOR_RAMÓNISIDRO_MONTESCO_11CE88A8"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_ESTESILENCIO_6F1BCC5C",
+        "titulo": "Este silencio",
+        "autores_escribio": [
+          "AUTOR_TERESA_CORASPE_C9EC9D7C"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_9529FFFB",
+        "titulo": "Gemas de Guayana",
+        "autores_escribio": [
+          "AUTOR_JEAN_ARISTEGUIETA_40B07CD3"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_316AE096",
+        "titulo": "La casa sin puertas",
+        "autores_escribio": [
+          "AUTOR_TERESA_CORASPE_C9EC9D7C"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_72B7CD6F",
+        "titulo": "Las fieras se dan golpes de pecho",
+        "autores_escribio": [
+          "AUTOR_TERESA_CORASPE_C9EC9D7C"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_LEYENDASDELCARONÍ_210F9594",
+        "titulo": "Leyendas del Caroní",
+        "autores_escribio": [
+          "AUTOR_CELESTINO_PERAZA_8AAD3D58"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_LOSPIRATASDELASABANA_B77EEAB2",
+        "titulo": "Los piratas de la sabana",
+        "autores_escribio": [
+          "AUTOR_CELESTINO_PERAZA_8AAD3D58"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_PRO31VALIDACIONGUAYA_E6E1E97B",
+        "titulo": "Pro31 Validacion Guayana",
+        "autores_escribio": [
+          "AUTOR_PRO31_GUAYANA_1CA73F05"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_TANTANADAPARATANTOINFIER_FDE54443",
+        "titulo": "Tanta nada para tanto infierno",
+        "autores_escribio": [
+          "AUTOR_TERESA_CORASPE_C9EC9D7C"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_VERSOSDELCARONI_739DFACB",
+        "titulo": "Versos del Caroni",
+        "autores_escribio": [
+          "AUTOR_PRO31_GUAYANA_1CA73F05"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_49CD6609",
+        "titulo": "Vuelvo con mis huesos",
+        "autores_escribio": [
+          "AUTOR_TERESA_CORASPE_C9EC9D7C"
+        ],
+        "autores_compilo": []
+      },
+      {
+        "fichaId": "OBRA_4FEA709E",
+        "titulo": "Vértice del círculo",
+        "autores_escribio": [
+          "AUTOR_TERESA_CORASPE_C9EC9D7C"
+        ],
+        "autores_compilo": []
+      }
+    ],
+    "antologias": [],
+    "mitos": [
+      {
+        "fichaId": "MITO_E9B1DE63",
+        "titulo": "La Serpiente de Siete Cabezas",
+        "n_media": 1
+      }
+    ],
+    "media_multi_destino": [],
+    "portadas_en_autor": []
+  }
+}

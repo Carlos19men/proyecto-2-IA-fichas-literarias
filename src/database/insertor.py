@@ -7,6 +7,7 @@ usando MERGE para evitar duplicados.
 
 Relaciones creadas:
   (Autor)-[:ESCRIBIO]->(Obra)
+  (Autor)-[:COMPILO]->(Antologia|Obra)  # compilador de antologías
   (Critica)-[:CRITICA_DE]->(Autor)
   (Critica)-[:CRITICA_DE]->(Obra) [si la crítica menciona la obra]
   (Multimedia)-[:ASOCIADA_A]->(Autor | Obra | Revista | Antologia | MitoLeyenda)
@@ -100,10 +101,13 @@ def _embedding_props(obj: Any) -> dict:
 
 
 def multimedia_ficha_id(media: Multimedia) -> str:
-    """Identidad canónica: MEDIA_<doc_id> para PDF V2; hash del enlace en otro caso."""
+    """Identidad canónica: MEDIA_<doc_id|media_id> o hash del enlace."""
     doc_id = getattr(media, "doc_id", None)
     if doc_id:
         return f"MEDIA_{doc_id}"
+    media_id = getattr(media, "media_id", None)
+    if media_id:
+        return f"MEDIA_{media_id}"
     return generar_id("MULTIMEDIA", media.enlace or "sin_enlace")
 
 
@@ -289,10 +293,16 @@ def _upsert_multimedia(
     Si el multimedia trae ``doc_id`` (PDF V2), además crea
     ``(DocumentoPDF)-[:REFERENCIA_A]->(entidad)`` y persiste el vínculo en Mongo.
     """
-    if not media.enlace and not getattr(media, "doc_id", None):
+    if not media.enlace and not getattr(media, "doc_id", None) and not getattr(media, "media_id", None):
         return
     media_id = multimedia_ficha_id(media)
-    enlace = media.enlace or (f"/api/documentos/{media.doc_id}/archivo" if media.doc_id else "")
+    enlace = media.enlace
+    if not enlace and getattr(media, "doc_id", None):
+        enlace = f"/api/documentos/{media.doc_id}/archivo"
+    if not enlace and getattr(media, "media_id", None):
+        from src.ingestion.media.utils import media_enlace as _media_enlace
+
+        enlace = _media_enlace(media.media_id)
 
     props = _limpiar({
         "enlace":     enlace,
@@ -300,6 +310,10 @@ def _upsert_multimedia(
         "restriccion": media.restriccion,
         "nombre":     getattr(media, "nombre", None),
         "doc_id":     getattr(media, "doc_id", None),
+        "media_id":   getattr(media, "media_id", None),
+        "mime_type":  getattr(media, "mime_type", None),
+        "width":      getattr(media, "width", None),
+        "height":     getattr(media, "height", None),
         **_embedding_props(media),
     })
 
@@ -533,6 +547,7 @@ def _upsert_antologia(
             """
             MATCH (a:Autor {fichaId: $autorId})
             MATCH (an:Antologia {fichaId: $fichaId})
+            MERGE (a)-[:COMPILO]->(an)
             MERGE (an)-[:CONTIENE_OBRAS_DE]->(a)
             """,
             autorId=autor_id,

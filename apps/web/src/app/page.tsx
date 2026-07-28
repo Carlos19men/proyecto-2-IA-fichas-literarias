@@ -307,7 +307,7 @@ export default function Home() {
           >
             Explora la literatura
             <br />
-            <span style={{ color: "var(--color-accent)" }}>venezolana</span> con IA
+            del <span style={{ color: "var(--color-accent)" }}>Estado Bolívar</span> con IA
           </h1>
 
           <p

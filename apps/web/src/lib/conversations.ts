@@ -9,6 +9,28 @@
 
 import { useState, useEffect, useCallback } from "react";
 
+export interface ChatFuente {
+  tipo: string;
+  doc_id?: string | null;
+  nombre?: string | null;
+  page_start?: number | null;
+  page_end?: number | null;
+  fragmento?: string | null;
+  score?: number | null;
+  enlace?: string | null;
+}
+
+export interface ChatImagenRelacionada {
+  id: string;
+  url: string;
+  nombre?: string | null;
+  entidad_tipo?: string | null;
+  entidad_id?: string | null;
+  entidad_nombre?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -29,18 +51,8 @@ export interface ChatMessage {
   timestamp: Date;
   relatedQuestions?: string[];
   fuentes?: ChatFuente[];
+  imagenes_relacionadas?: ChatImagenRelacionada[];
   isError?: boolean;
-}
-
-export interface ChatFuente {
-  tipo: string;
-  doc_id?: string | null;
-  nombre?: string | null;
-  page_start?: number | null;
-  page_end?: number | null;
-  fragmento?: string | null;
-  score?: number | null;
-  enlace?: string | null;
 }
 
 export interface Conversation {

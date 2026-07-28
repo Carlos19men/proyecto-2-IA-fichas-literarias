@@ -271,11 +271,23 @@ def fusionar_fichas(fichas_con_origen: list[tuple[str, FichaLiterariaSchema]]) -
 def _media_from_item(item: dict) -> Multimedia:
     nombre = item["nombre"]
     tipo = item.get("tipo") or tipo_multimedia_por_extension(nombre)
-    enlace = item.get("enlace") or nombre
+    media_id = item.get("media_id")
+    enlace = item.get("enlace")
+    if not enlace and media_id:
+        from src.ingestion.media.utils import media_enlace
+
+        enlace = media_enlace(media_id)
+    if not enlace:
+        enlace = nombre
     return Multimedia(
         enlace=enlace,
         tipo=tipo,
         doc_id=item.get("doc_id"),
+        media_id=media_id,
+        mime_type=item.get("mime_type"),
+        width=item.get("width"),
+        height=item.get("height"),
+        nombre=nombre,
     )
 
 

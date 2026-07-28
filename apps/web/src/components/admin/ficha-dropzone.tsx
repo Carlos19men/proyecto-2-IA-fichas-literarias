@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getSupportedExtensions, isMediaFile, isSupported } from "@/lib/file-converters";
+import { getSupportedExtensions, isImageFile, isMediaFile, isSupported } from "@/lib/file-converters";
 import {
   archivosDesdeInput,
   carpetaDe,
@@ -13,6 +13,7 @@ import { agruparPorClave, type ItemAgrupable } from "@/lib/entity-grouping";
 import {
   destinoRaizDesdeTipo,
   grupoTieneContenido,
+  payloadDesdeArchivoMedia,
   quitarMediaDeGrupo,
   tituloHijoLegible,
   type MultimediaPayloadItem,
@@ -118,10 +119,29 @@ interface ArchivoProcesado {
   totalPaginas?: number | null;
   pagesOcr?: number;
   nChunks?: number;
+  /** Imagen durable (GridFS). */
+  mediaId?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  enlace?: string;
+  sizeBytes?: number;
+  deduplicated?: boolean;
   tipoDetectado?: "autor" | "mito" | "revista" | "desconocido";
   claveEntidad?: string | null;
   /** Aviso ámbar para archivos demasiado largos, OCR o indexación asíncrona. */
   sugerencia?: string;
+}
+
+interface BackendImagenUpload {
+  media_id: string;
+  nombre: string;
+  mime_type: string;
+  width: number | null;
+  height: number | null;
+  size_bytes: number;
+  enlace: string;
+  deduplicated?: boolean;
 }
 
 interface Grupo {
@@ -187,7 +207,7 @@ const TIPO_LABELS: Record<string, string> = {
 function tipoPredominanteGrupo(archivoIds: string[], archivoPorId: Map<string, ArchivoProcesado>): string | undefined {
   const tipos = archivoIds
     .map((id) => archivoPorId.get(id)?.tipoDetectado)
-    .filter((t): t is string => Boolean(t) && t !== "desconocido");
+    .filter((t): t is NonNullable<ArchivoProcesado["tipoDetectado"]> => Boolean(t) && t !== "desconocido");
   if (tipos.length === 0) return undefined;
   const counts = tipos.reduce<Record<string, number>>(
     (acc, t) => ({ ...acc, [t]: (acc[t] || 0) + 1 }),
@@ -198,7 +218,7 @@ function tipoPredominanteGrupo(archivoIds: string[], archivoPorId: Map<string, A
 
 function iconoMultimedia(nombre: string) {
   const ext = nombre.toLowerCase().split(".").pop() || "";
-  if (ext === "jpg" || ext === "png") return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
+  if (ext === "jpg" || ext === "jpeg" || ext === "png") return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
   if (ext === "mp3") return <Music className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
   return <Video className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
 }
@@ -230,21 +250,97 @@ export function FichaDropzone() {
     const validas = entradas.filter((e) => isSupported(e.file.name));
     if (validas.length === 0) return;
 
-    const nuevos: ArchivoProcesado[] = validas.map(({ file, rutaRelativa }) => ({
-      id: generarId("arch"),
-      file,
-      rutaRelativa,
-      carpeta: carpetaDe(rutaRelativa),
-      hijoCarpeta: hijoDeRuta(rutaRelativa),
-      tipo: isMediaFile(file.name) ? "multimedia" : "texto",
-      // Media files are immediately ready; text files wait for backend response.
-      status: isMediaFile(file.name) ? "listo" : "procesando",
-    }));
+    const nuevos: ArchivoProcesado[] = validas.map(({ file, rutaRelativa }) => {
+      const esMedia = isMediaFile(file.name);
+      const esImagen = isImageFile(file.name);
+      return {
+        id: generarId("arch"),
+        file,
+        rutaRelativa,
+        carpeta: carpetaDe(rutaRelativa),
+        hijoCarpeta: hijoDeRuta(rutaRelativa),
+        tipo: esMedia ? "multimedia" : "texto",
+        // Imágenes: procesando hasta subir a GridFS. Audio/video: listos (legacy). Texto: preparar-lote.
+        status: esImagen ? "procesando" : esMedia ? "listo" : "procesando",
+      };
+    });
 
     setArchivos((prev) => [...prev, ...nuevos]);
 
-    // Media files need no backend processing.
+    const imagenesNuevas = nuevos.filter((n) => isImageFile(n.file.name));
     const textoNuevos = nuevos.filter((n) => n.tipo === "texto");
+
+    // Subir imágenes en paralelo (independiente del lote de texto).
+    if (imagenesNuevas.length > 0) {
+      await Promise.all(
+        imagenesNuevas.map(async (entrada) => {
+          try {
+            const formData = new FormData();
+            formData.append("archivo", entrada.file);
+            const res = await fetch(`${API_URL}/api/multimedia/imagenes`, {
+              method: "POST",
+              body: formData,
+            });
+            if (!res.ok) {
+              let detalle = `HTTP ${res.status}`;
+              const errText = await res.text().catch(() => "");
+              if (errText) {
+                try {
+                  const errJson = JSON.parse(errText);
+                  if (errJson?.detail) detalle = String(errJson.detail);
+                  else detalle = errText.slice(0, 200);
+                } catch {
+                  detalle = errText.slice(0, 200);
+                }
+              }
+              setArchivos((prev) =>
+                prev.map((a) =>
+                  a.id === entrada.id
+                    ? { ...a, status: "error" as const, error: detalle }
+                    : a
+                )
+              );
+              return;
+            }
+            const data: BackendImagenUpload = await res.json();
+            setArchivos((prev) => {
+              // Ignorar respuesta si el usuario ya eliminó el archivo.
+              if (!prev.some((a) => a.id === entrada.id)) return prev;
+              return prev.map((a) =>
+                a.id === entrada.id
+                  ? {
+                      ...a,
+                      status: "listo" as const,
+                      mediaId: data.media_id,
+                      mimeType: data.mime_type,
+                      width: data.width ?? undefined,
+                      height: data.height ?? undefined,
+                      enlace: data.enlace,
+                      sizeBytes: data.size_bytes,
+                      deduplicated: data.deduplicated,
+                      error: undefined,
+                    }
+                  : a
+              );
+            });
+          } catch {
+            setArchivos((prev) =>
+              prev.map((a) =>
+                a.id === entrada.id
+                  ? {
+                      ...a,
+                      status: "error" as const,
+                      error:
+                        "No se pudo conectar con el backend para subir la imagen. Verifica que el servidor esté encendido.",
+                    }
+                  : a
+              )
+            );
+          }
+        })
+      );
+    }
+
     if (textoNuevos.length === 0) return;
 
     // Single batch request: extract + chunk + detect type — text never leaves backend.
@@ -451,6 +547,78 @@ export function FichaDropzone() {
     }
   };
 
+  const reintentarImagen = async (archivoId: string) => {
+    const arch = archivoPorId.get(archivoId);
+    if (!arch || !isImageFile(arch.file.name)) return;
+    setArchivos((prev) =>
+      prev.map((a) =>
+        a.id === archivoId
+          ? { ...a, status: "procesando", error: undefined, mediaId: undefined, enlace: undefined }
+          : a
+      )
+    );
+    try {
+      const formData = new FormData();
+      formData.append("archivo", arch.file);
+      const res = await fetch(`${API_URL}/api/multimedia/imagenes`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!res.ok) {
+        let detalle = `HTTP ${res.status}`;
+        const errText = await res.text().catch(() => "");
+        if (errText) {
+          try {
+            const errJson = JSON.parse(errText);
+            if (errJson?.detail) detalle = String(errJson.detail);
+            else detalle = errText.slice(0, 200);
+          } catch {
+            detalle = errText.slice(0, 200);
+          }
+        }
+        setArchivos((prev) =>
+          prev.map((a) =>
+            a.id === archivoId ? { ...a, status: "error" as const, error: detalle } : a
+          )
+        );
+        return;
+      }
+      const data: BackendImagenUpload = await res.json();
+      setArchivos((prev) => {
+        if (!prev.some((a) => a.id === archivoId)) return prev;
+        return prev.map((a) =>
+          a.id === archivoId
+            ? {
+                ...a,
+                status: "listo" as const,
+                mediaId: data.media_id,
+                mimeType: data.mime_type,
+                width: data.width ?? undefined,
+                height: data.height ?? undefined,
+                enlace: data.enlace,
+                sizeBytes: data.size_bytes,
+                deduplicated: data.deduplicated,
+                error: undefined,
+              }
+            : a
+        );
+      });
+    } catch (err) {
+      setArchivos((prev) =>
+        prev.map((a) =>
+          a.id === archivoId
+            ? {
+                ...a,
+                status: "error" as const,
+                error: "No se pudo conectar con el backend para subir la imagen.",
+              }
+            : a
+        )
+      );
+      toast({ variant: "destructive", title: "Error de red al reintentar imagen", description: String(err) });
+    }
+  };
+
   const handleDrop = useCallback(
     async (e: React.DragEvent) => {
       e.preventDefault();
@@ -482,6 +650,12 @@ export function FichaDropzone() {
   const hayArchivosProcesando = archivos.some((a) => a.status === "procesando" || a.status === "indexando");
   const pdfsPendientes = archivos.filter((a) => a.status === "indexando");
   const pdfsFallidos = archivos.filter((a) => a.status === "error" && a.docId);
+  const imagenesFallidas = archivos.filter(
+    (a) => a.status === "error" && isImageFile(a.file.name) && !a.docId
+  );
+  const imagenesPendientes = archivos.filter(
+    (a) => a.status === "procesando" && isImageFile(a.file.name)
+  );
 
   // ─── Transición carga -> revisión: agrupar por carpeta y por entidad detectada ──
 
@@ -741,7 +915,7 @@ export function FichaDropzone() {
       // Text files: must have an archivoId (stored in the backend LoteStore).
       const archivosTexto = grupo.archivoIds
         .map((id) => archivoPorId.get(id))
-        .filter((a): a is ArchivoProcesado => Boolean(a) && a.tipo === "texto" && Boolean(a.archivoId));
+        .filter((a): a is ArchivoProcesado => !!a && a.tipo === "texto" && !!a.archivoId);
 
       const tipoGrupo = tipoPredominanteGrupo(grupo.archivoIds, archivoPorId);
       const destinoRaiz = destinoRaizDesdeTipo(tipoGrupo);
@@ -777,6 +951,19 @@ export function FichaDropzone() {
         continue;
       }
 
+      const imagenesSinMediaId = mediaConDestino.filter(
+        (m) => isImageFile(m.archivo.file.name) && !m.archivo.mediaId
+      );
+      if (imagenesSinMediaId.length > 0) {
+        toast({
+          variant: "destructive",
+          title: `Imágenes sin subir en "${grupo.nombre}"`,
+          description:
+            "Hay JPG/PNG asignadas sin media_id. Reintenta la carga o quítalas del grupo antes de generar.",
+        });
+        continue;
+      }
+
       const documentoIds = [
         ...archivosTexto.filter((a) => a.docId).map((a) => a.docId!),
         ...mediaConDestino
@@ -784,15 +971,21 @@ export function FichaDropzone() {
           .map((m) => m.archivo.docId!),
       ];
 
-      const multimediaPayload: MultimediaPayloadItem[] = mediaConDestino.map(({ archivo, destino, titulo_destino }) => {
-        const item: MultimediaPayloadItem = {
-          nombre: archivo.file.name,
-          destino,
-        };
-        if (titulo_destino) item.titulo_destino = titulo_destino;
-        if (archivo.docId) item.doc_id = archivo.docId;
-        return item;
-      });
+      const multimediaPayload: MultimediaPayloadItem[] = mediaConDestino.map(
+        ({ archivo, destino, titulo_destino }) =>
+          payloadDesdeArchivoMedia({
+            nombre: archivo.file.name,
+            destino,
+            titulo_destino,
+            docId: archivo.docId,
+            mediaId: archivo.mediaId,
+            mimeType: archivo.mimeType,
+            width: archivo.width,
+            height: archivo.height,
+            enlace: archivo.enlace,
+            tipo: archivo.mediaId ? "imagen" : undefined,
+          })
+      );
 
       try {
         const res = await fetch(`${API_URL}/api/generar-ficha-grupo`, {
@@ -1398,12 +1591,19 @@ export function FichaDropzone() {
                       {entry.totalPaginas != null ? ` · ${entry.totalPaginas}p` : ""}
                     </Badge>
                   )}
+                  {entry.mediaId && entry.status === "listo" && (
+                    <Badge variant="outline" className="text-[10px] shrink-0 text-green-700 border-green-500">
+                      imagen
+                      {entry.width && entry.height ? ` · ${entry.width}×${entry.height}` : ""}
+                      {entry.deduplicated ? " · dedup" : ""}
+                    </Badge>
+                  )}
                   {entry.status === "indexando" && (
                     <Badge variant="outline" className="text-[10px] shrink-0 text-amber-600 border-amber-400">
                       indexando {entry.progressPct != null ? `${Math.round(entry.progressPct)}%` : ""}
                     </Badge>
                   )}
-                  {entry.sugerencia && !entry.docId && (
+                  {entry.sugerencia && !entry.docId && !entry.mediaId && (
                     <Badge variant="outline" className="text-[10px] shrink-0 text-amber-600 border-amber-400">
                       {entry.tipo === "texto" ? "indexable" : "sin OCR"}
                     </Badge>
@@ -1421,6 +1621,19 @@ export function FichaDropzone() {
                       Reintentar
                     </Button>
                   )}
+                  {entry.status === "error" &&
+                    !entry.jobId &&
+                    isImageFile(entry.file.name) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
+                        onClick={() => reintentarImagen(entry.id)}
+                      >
+                        Reintentar
+                      </Button>
+                    )}
                   <button onClick={() => removeArchivo(entry.id)} className="text-muted-foreground hover:text-destructive">
                     <X className="h-4 w-4" />
                   </button>
@@ -1437,12 +1650,19 @@ export function FichaDropzone() {
         </div>
       )}
 
-      {(pdfsPendientes.length > 0 || pdfsFallidos.length > 0) && (
+      {(pdfsPendientes.length > 0 ||
+        pdfsFallidos.length > 0 ||
+        imagenesPendientes.length > 0 ||
+        imagenesFallidas.length > 0) && (
         <p className="text-xs text-muted-foreground">
           {pdfsPendientes.length > 0 &&
             `${pdfsPendientes.length} PDF(s) indexándose — espera antes de continuar. `}
           {pdfsFallidos.length > 0 &&
-            `${pdfsFallidos.length} PDF(s) con fallo recuperable — usa Reintentar.`}
+            `${pdfsFallidos.length} PDF(s) con fallo recuperable — usa Reintentar. `}
+          {imagenesPendientes.length > 0 &&
+            `${imagenesPendientes.length} imagen(es) subiendo… `}
+          {imagenesFallidas.length > 0 &&
+            `${imagenesFallidas.length} imagen(es) con error — usa Reintentar.`}
         </p>
       )}
 

@@ -2,10 +2,11 @@
 
 import { useState, useRef, useEffect } from "react";
 import { LiteraryCard } from "@/components/LiteraryCard";
+import { AssistantMarkdown } from "@/components/chat/AssistantMarkdown";
+import { RelatedImagesGallery } from "@/components/chat/RelatedImagesGallery";
 import { ChatMessage } from "@/lib/conversations";
+import { resolveApiUrl } from "@/lib/api-url";
 import { SUGGESTED_QUESTIONS } from "@/lib/suggestions";
-
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 interface ChatAreaProps {
   initialQuery?: string;
@@ -177,24 +178,63 @@ export function ChatArea({
                         color: msg.isError ? "#ef4444" : "var(--color-text-primary)",
                       }}
                     >
-                      {msg.content}
+                      {msg.isError ? (
+                        msg.content
+                      ) : (
+                        <AssistantMarkdown text={msg.content || ""} />
+                      )}
                     </div>
                   )}
 
-                  {/* Fuentes documentales */}
+                  {/* Imágenes relacionadas (cualquier respuesta no-error) */}
+                  {!msg.isError &&
+                    msg.imagenes_relacionadas &&
+                    msg.imagenes_relacionadas.length > 0 && (
+                      <RelatedImagesGallery images={msg.imagenes_relacionadas} />
+                    )}
+
+                  {/* Fuentes documentales (colapsadas por defecto) */}
                   {msg.fuentes && msg.fuentes.length > 0 && (
-                    <div className="flex flex-col gap-2" style={{ maxWidth: "85%" }}>
-                      <span style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", fontWeight: 500 }}>
-                        Fuentes:
-                      </span>
-                      <ul className="flex flex-col gap-1.5" style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                    <details
+                      className="fuentes-collapsible"
+                      style={{ maxWidth: "85%", width: "100%" }}
+                    >
+                      <summary
+                        style={{
+                          cursor: "pointer",
+                          listStyle: "none",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 8,
+                          fontSize: "0.9375rem",
+                          color: "var(--color-text-secondary)",
+                          fontWeight: 600,
+                          userSelect: "none",
+                          padding: "8px 12px",
+                          border: "1px solid var(--color-border)",
+                          borderRadius: 8,
+                          background: "var(--color-bg-card)",
+                        }}
+                      >
+                        <span
+                          aria-hidden
+                          style={{
+                            display: "inline-block",
+                            fontSize: "0.8rem",
+                            transition: "transform 0.15s ease",
+                          }}
+                          className="fuentes-chevron"
+                        >
+                          ▸
+                        </span>
+                        Ver fuentes ({msg.fuentes.length})
+                      </summary>
+                      <ul
+                        className="flex flex-col gap-1.5"
+                        style={{ listStyle: "none", padding: 0, margin: "8px 0 0" }}
+                      >
                         {msg.fuentes.map((f, idx) => {
-                          const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-                          const href = f.enlace
-                            ? f.enlace.startsWith("http")
-                              ? f.enlace
-                              : `${apiBase}${f.enlace}`
-                            : null;
+                          const href = f.enlace ? resolveApiUrl(f.enlace) : null;
                           const pages =
                             f.page_start != null
                               ? f.page_end != null && f.page_end !== f.page_start
@@ -215,9 +255,9 @@ export function ChatArea({
                               }}
                             >
                               <div style={{ fontWeight: 600, color: "var(--color-text-primary)" }}>
-                                {f.tipo}
-                                {f.nombre ? ` · ${f.nombre}` : ""}
-                                {pages ? ` · ${pages}` : ""}
+                                {[f.tipo !== "Chunk" ? f.tipo : null, f.nombre, pages]
+                                  .filter(Boolean)
+                                  .join(" · ")}
                               </div>
                               {f.fragmento && (
                                 <div style={{ marginTop: 4, opacity: 0.9 }}>
@@ -245,7 +285,7 @@ export function ChatArea({
                           );
                         })}
                       </ul>
-                    </div>
+                    </details>
                   )}
 
                   {/* Related question chips */}
