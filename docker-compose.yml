@@ -22,8 +22,9 @@ services:
     restart: unless-stopped
 
   mongodb:
-    # Volumen local ya tiene FCV 8.2; mongo:7 no puede arrancar sobre esos datos.
-    image: mongo:8
+    # El volumen existente tiene FCV 7.0; usar mongo:7 para compatibilidad.
+    # Para migrar a mongo:8, primero actualizar FCV a 7.0→8.0 en mongo:7.
+    image: mongo:7
     container_name: letrascopio_mongo
     ports:
       - "27017:27017"
@@ -56,6 +57,7 @@ services:
       - NEO4J_URI=bolt://neo4j:7687
       - MONGO_URI=mongodb://admin:letrascopio_secret_password@mongodb:27017/?authSource=admin
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - OLLAMA_MODEL=llama3
       - PDF_INGESTION_V2=${PDF_INGESTION_V2:-true}
       - PDF_TEMP_DIR=/tmp/pdf_worker
     extra_hosts:
@@ -88,6 +90,7 @@ services:
       - NEO4J_URI=bolt://neo4j:7687
       - MONGO_URI=mongodb://admin:letrascopio_secret_password@mongodb:27017/?authSource=admin
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - OLLAMA_MODEL=llama3
       - PDF_INGESTION_V2=${PDF_INGESTION_V2:-true}
       - PDF_TEMP_DIR=/tmp/pdf_worker
     extra_hosts:
