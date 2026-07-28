@@ -543,8 +543,70 @@ class GraphRAGSearcher:
                 logger.warning("Error en vector %s: %s", index_name, e)
 
         return resultados
-
     # ─── Síntesis LLM ────────────────────────────────────────────
+
+    def generar_preguntas_con_llm(self, query: str, answer: str) -> List[str]:
+        """
+        Usa el LLM para generar 3 preguntas de seguimiento relevantes
+        basadas en la pregunta del usuario y la respuesta del asistente.
+        Si el LLM no está disponible, devuelve lista vacía para que el
+        frontend use las preguntas estáticas como fallback.
+        """
+        if not self.llm or not ChatPromptTemplate:
+            return []
+
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", """Eres un asistente experto en literatura venezolana del Estado Bolívar.
+Tu tarea es generar exactamente 3 preguntas de seguimiento breves y específicas
+que un usuario podría querer hacer después de recibir la respuesta que se te indica.
+
+REGLAS:
+- Devuelve SOLO las 3 preguntas, una por línea, numeradas (1. 2. 3.)
+- Cada pregunta debe ser concisa (máximo 12 palabras)
+- Las preguntas deben profundizar en el tema, no repetir lo ya preguntado
+- Escríbelas en español venezolano estándar (sin voseo)
+- No añadas introducción, explicación ni texto extra"""),
+            ("human", """Pregunta del usuario: {query}
+
+Respuesta del asistente:
+{answer}
+
+Genera 3 preguntas de seguimiento:"""),
+        ])
+
+        try:
+            cadena = prompt | self.llm
+
+            def _invocar():
+                return cadena.invoke({
+                    "query": query,
+                    "answer": answer[:800],  # limitar contexto para velocidad
+                }).content
+
+            executor = ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(_invocar)
+            try:
+                raw = future.result(timeout=30)  # timeout corto: solo 3 preguntas
+            except FuturesTimeoutError:
+                logger.warning("Timeout generando preguntas relacionadas con LLM.")
+                return []
+            finally:
+                executor.shutdown(wait=False)
+
+            # Parsear "1. Pregunta\n2. Pregunta\n3. Pregunta"
+            preguntas = []
+            for line in raw.strip().splitlines():
+                line = line.strip()
+                # Remover numeración: "1. ", "1) ", etc.
+                import re
+                line = re.sub(r"^\d+[\.\)]\s*", "", line).strip()
+                if line and len(line) > 5:
+                    preguntas.append(line)
+            return preguntas[:3]
+
+        except Exception as e:
+            logger.error("Error generando preguntas con LLM: %s", e)
+            return []
 
     def _sintetizar_respuesta(self, query: str, contexto: str, history: Optional[List[Dict]] = None) -> str:
         """

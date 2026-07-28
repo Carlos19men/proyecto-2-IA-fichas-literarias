@@ -23,6 +23,7 @@ function ChatInner() {
     activeMessages,
     createConversation,
     addMessage,
+    updateMessage,
     selectConversation,
     newConversation,
     deleteConversation,
@@ -90,22 +91,46 @@ function ChatInner() {
 
       const data = await res.json();
 
+      const assistantMsgId = `msg-${Date.now() + 1}`;
       const assistantMsg: ChatMessage = {
-        id: `msg-${Date.now() + 1}`,
+        id: assistantMsgId,
         role: "assistant",
         content: data.respuesta_texto || "",
         literaryCard: data.metadata
           ? { respuesta_texto: data.respuesta_texto, metadata: data.metadata }
           : undefined,
         timestamp: new Date(),
-        relatedQuestions: data.relatedQuestions || [],
+        relatedQuestions: [],
         fuentes: data.fuentes || [],
         imagenes_relacionadas: Array.isArray(data.imagenes_relacionadas)
           ? data.imagenes_relacionadas
           : [],
+        isLoadingRelated: true,  // spinner de preguntas
       };
 
       addMessage(convId, assistantMsg);
+
+      // Segunda llamada: preguntas relacionadas generadas por LLM
+      fetch(`${API_BASE_URL}/api/related-questions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: text,
+          answer: data.respuesta_texto || "",
+        }),
+      })
+        .then((r) => r.json())
+        .then((rq) => {
+          updateMessage(convId, assistantMsgId, {
+            relatedQuestions: rq.questions || [],
+            isLoadingRelated: false,
+          });
+        })
+        .catch(() => {
+          // En caso de fallo, quitar el spinner sin mostrar preguntas
+          updateMessage(convId, assistantMsgId, { isLoadingRelated: false });
+        });
+
     } catch (error) {
       console.error("[Chat] Error al contactar el backend:", error);
 

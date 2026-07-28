@@ -1158,6 +1158,8 @@ def chat(request: ChatRequest):
     """
     Endpoint principal del chat. Recibe la consulta del usuario
     y opcionalmente el historial de mensajes previos.
+    Las preguntas relacionadas se devuelven vacías aquí —
+    el cliente las obtiene luego desde /api/related-questions.
     """
     history_dicts = [{"role": m.role, "content": m.content} for m in request.history]
 
@@ -1169,7 +1171,7 @@ def chat(request: ChatRequest):
     return ChatResponse(
         respuesta_texto=resultado["respuesta_texto"],
         metadata=ChatMetadata(**resultado["metadata"]) if resultado.get("metadata") else None,
-        relatedQuestions=resultado.get("relatedQuestions", []),
+        relatedQuestions=[],  # El cliente las pide por separado
         fuentes=[ChatFuente(**f) for f in resultado.get("fuentes", []) if isinstance(f, dict)],
         imagenes_relacionadas=[
             ChatImagenRelacionada(**img)
@@ -1177,3 +1179,37 @@ def chat(request: ChatRequest):
             if isinstance(img, dict)
         ],
     )
+
+
+class RelatedQuestionsRequest(BaseModel):
+    query: str
+    answer: str
+
+
+class RelatedQuestionsResponse(BaseModel):
+    questions: List[str]
+
+
+@app.post("/api/related-questions", response_model=RelatedQuestionsResponse)
+def related_questions(request: RelatedQuestionsRequest):
+    """
+    Genera 3 preguntas de seguimiento inteligentes usando el LLM,
+    basadas en la consulta del usuario y la respuesta del asistente.
+    Se llama justo después de /api/chat para mostrar los chips en tiempo real.
+    Si el LLM no está disponible, devuelve preguntas estáticas de fallback.
+    """
+    preguntas = searcher.generar_preguntas_con_llm(
+        query=request.query,
+        answer=request.answer,
+    )
+
+    # Fallback estático si el LLM no responde
+    if not preguntas:
+        from src.busqueda.buscador import GraphRAGSearcher
+        preguntas = [
+            "¿Qué autores hay del Estado Bolívar?",
+            "¿Qué obras literarias son de este período?",
+            "¿Qué es la literatura guayanesa?",
+        ]
+
+    return RelatedQuestionsResponse(questions=preguntas)

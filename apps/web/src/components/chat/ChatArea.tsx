@@ -288,16 +288,42 @@ export function ChatArea({
                     </details>
                   )}
 
-                  {/* Related question chips */}
-                  {msg.relatedQuestions && msg.relatedQuestions.length > 0 && (
+                  {/* Related questions — generadas por LLM en tiempo real */}
+                  {msg.isLoadingRelated && (
+                    <div className="flex flex-wrap gap-2 animate-pulse" style={{ paddingLeft: 0 }}>
+                      <span style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", width: "100%", marginBottom: 2, fontWeight: 500 }}>
+                        Generando preguntas relacionadas…
+                      </span>
+                      {[120, 160, 100].map((w, i) => (
+                        <div
+                          key={i}
+                          style={{
+                            height: "2rem",
+                            width: `${w}px`,
+                            borderRadius: "9999px",
+                            background: "var(--color-bg-secondary)",
+                            border: "1px solid var(--color-border)",
+                            opacity: 0.6,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {!msg.isLoadingRelated && msg.relatedQuestions && msg.relatedQuestions.length > 0 && (
                     <div className="flex flex-wrap gap-2" style={{ paddingLeft: 0 }}>
                       <span style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", width: "100%", marginBottom: 2, fontWeight: 500 }}>
                         Preguntas relacionadas:
                       </span>
-                      {msg.relatedQuestions.map((q) => (
+                      {msg.relatedQuestions.map((q, idx) => (
                         <button
                           key={q}
-                          className="chip"
+                          className="chip animate-fade-slide-up"
+                          style={{
+                            animationDelay: `${idx * 0.12}s`,
+                            opacity: 0,
+                            animationFillMode: "forwards",
+                          }}
                           onClick={() => handleSend(q)}
                           id={`related-${q.slice(0, 20).replace(/\s+/g, "-").toLowerCase()}`}
                         >
@@ -306,6 +332,7 @@ export function ChatArea({
                       ))}
                     </div>
                   )}
+
                 </div>
               )}
             </div>
